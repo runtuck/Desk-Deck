@@ -1,6 +1,6 @@
 [project]
 name = "desk-deck"
-version = "1.1.1"
+version = "1.2.0"
 description = "Turn an iPhone into a desk panel for your Mac: app buttons with unread badges, Claude Code and Claude app session alerts, and a Pomodoro timer."
 requires-python = ">=3.11"
 readme = "README.md"
