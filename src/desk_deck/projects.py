@@ -7,6 +7,8 @@ the phone simply shows no cloud sessions; local sessions are unaffected.
 
 Status fields as the app stores them on each session:
   session_status   running / idle / archived
+  worker_status    running / idle: whether anything is working on it now (the app can leave session_status at
+                   running after a finish it never saved)
   status_bucket    working / completed / blocked / review_ready / ...
   post_turn_summary.recent_action / needs_action   the one-line summary shown under a session
 """
@@ -260,6 +262,7 @@ def sessions_in(value, names: dict[str, str]) -> list[dict]:
             "channel": channel,
             "window": names.get(channel, ""),          # its own popped-out window's title, if it has one
             "status": str(d.get("session_status") or ""),
+            "worker": str(d.get("worker_status") or ""),
             "bucket": str(d.get("status_bucket") or summary.get("status_category") or ""),
             "unread": d.get("unread") is True,
             "needs": _clean(summary.get("needs_action"), 200),

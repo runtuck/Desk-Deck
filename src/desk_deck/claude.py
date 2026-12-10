@@ -36,6 +36,7 @@ APP_SESSION_ID = re.compile(r"local_[A-Za-z0-9-]{1,64}")     # the Claude app's 
 IDLE_SHOW = 30 * 60        # an idle session drops off the phone after this long with no activity
 VIEW_FOR = 15.0            # Desk Deck Helper re-reports what is on screen every 10 s; older reports no longer count
 CLOUD_EVERY = 3.0          # how often the app's claude.ai cache is looked at
+WORKER_GRACE = 60.0        # a cloud session marked running with an idle worker this long has finished
 ORDER = {"waiting": 0, "unread": 1, "working": 2, "idle": 3}
 FIELDS = ("id", "title", "project", "prompt", "message", "state", "where", "alert", "updated")
 
@@ -360,7 +361,8 @@ class Sessions:
             s["title"] = m.group(1) if m else c["title"]        # a project's own coordinator chat: show the project
             s["project"] = "project" if m else (c["project"] or "cloud")
             was_busy = s.get("cloud_busy", False) and not fresh
-            s["cloud_busy"] = c["status"] == "running" or c["bucket"] == "working"
+            s["cloud_busy"] = (c["status"] == "running" or c["bucket"] == "working") and not \
+                (c.get("worker") == "idle" and now - c["updated"] > WORKER_GRACE)   # finished; the app never saved it
             if was_busy and not s["cloud_busy"]:
                 s["finished_at"] = max(now, c["updated"])          # finished while we watched
             seen_after = s.get("opened_at", 0)

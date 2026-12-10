@@ -577,11 +577,12 @@ def _blob(tmp, name, value):
 
 
 def _cloud(sid, title, status="idle", bucket="completed", unread=False, ago=60, summary="Did the thing", needs="",
-           env="anthropic_cloud"):
+           env="anthropic_cloud", worker=None):
     import time
     at = time.strftime("%Y-%m-%dT%H:%M:%S.000000Z", time.gmtime(time.time() - ago))
     return {"type": "session", "id": sid, "title": title, "session_status": status, "lifecycle_status": "active",
             "status_bucket": bucket, "environment_kind": env, "updated_at": at, "unread": unread,
+            "worker_status": worker or ("running" if status == "running" else "idle"),
             "post_turn_summary": {"recent_action": summary, "needs_action": needs, "status_category": bucket}}
 
 
@@ -1073,3 +1074,28 @@ def test_update_command_moves_to_the_tag_and_finishes_after_a_failure(env, monke
     assert not (home() / "update-pending").exists()
     cli.update()
     assert result()["message"] == "Already up to date."
+
+
+def test_cloud_session_left_running_with_an_idle_worker_counts_as_finished(env):
+    import os, time
+    st, _, _, _, tmp = env
+    root = tmp / "claude" / "sessions"
+    root.mkdir(parents=True, exist_ok=True)
+    f = tmp / "app-cache" / "1" / "08" / "wk"
+    _blob(tmp, "wk", {"x": [_cloud("session_01Wrk000000", "Answer Pat", status="running", bucket="working", ago=0)]})
+    st.sessions.scan(root)
+    assert st.sessions.public()[0]["state"] == "working"
+    # the app saves the session still "running" but with nothing working on it
+    _blob(tmp, "wk", {"x": [_cloud("session_01Wrk000000", "Answer Pat", status="running", bucket=None, ago=30,
+                                   worker="idle")]})
+    os.utime(f, (time.time() + 5, time.time() + 5))
+    st.sessions._cloud_at = 0
+    st.sessions.scan(root)
+    assert st.sessions.public()[0]["state"] == "working"          # may just be starting: give it a minute
+    _blob(tmp, "wk", {"x": [_cloud("session_01Wrk000000", "Answer Pat", status="running", bucket=None, ago=600,
+                                   worker="idle")]})
+    os.utime(f, (time.time() + 10, time.time() + 10))
+    st.sessions._cloud_at = 0
+    st.sessions.scan(root)
+    s = st.sessions.public()[0]
+    assert s["state"] == "unread" and s["alert"] > 0               # finished while we watched
