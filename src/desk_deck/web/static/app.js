@@ -1,6 +1,11 @@
 "use strict";
 (() => {
   const $ = (id) => document.getElementById(id);
+  // The Home Screen app can report a stale, shorter height after rotating; size the deck from the real one.
+  const fitHeight = () => document.documentElement.style.setProperty("--app-h", `${window.innerHeight}px`);
+  fitHeight();
+  addEventListener("resize", fitHeight);
+  addEventListener("orientationchange", () => setTimeout(fitHeight, 300));
   const POLL_MS = 2000;
   const store = {
     get(k) { try { return localStorage.getItem(k); } catch { return null; } },
