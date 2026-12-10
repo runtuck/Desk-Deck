@@ -985,15 +985,23 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate {
             w.title = "Desk Deck"
             w.styleMask = [.titled, .closable, .miniaturizable]
             w.isReleasedWhenClosed = false
+            w.collectionBehavior = [.managed, .participatesInCycle, .fullScreenNone]
             NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) {
-                [weak self] _ in self?.model.stop()
+                [weak self] _ in
+                self?.model.stop()
+                NSApp.setActivationPolicy(.accessory)            // back to menu bar only: the Dock icon goes away
             }
             window = w
         }
         model.start()
-        window?.center()
-        NSApp.activate(ignoringOtherApps: true)
-        window?.makeKeyAndOrderFront(nil)
+        // A menu bar-only app's window floats over full-screen apps. While Settings is open the helper is a normal
+        // app instead, so macOS opens the window on a desktop (switching there from a full-screen app), like Finder.
+        NSApp.setActivationPolicy(.regular)
+        DispatchQueue.main.async { [weak self] in
+            self?.window?.center()
+            NSApp.activate(ignoringOtherApps: true)
+            self?.window?.makeKeyAndOrderFront(nil)
+        }
     }
 
     @objc func askAccess() {

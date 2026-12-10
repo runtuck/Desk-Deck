@@ -69,6 +69,28 @@ extendedKeyUsage = critical,codeSigning
     return True
 
 
+def _make_icon(resources: Path) -> bool:
+    """AppIcon.icns from the phone app's icon, for the Dock while Settings is open. Built with macOS's own sips and
+    iconutil; a missing icon is not worth failing the build over."""
+    src = Path(__file__).resolve().parent.parent / "web" / "static" / "icon-512.png"
+    iconset = resources / "AppIcon.iconset"
+    try:
+        iconset.mkdir(parents=True)
+        for px in (16, 32, 128, 256, 512):
+            for scale in (1, 2):
+                size = min(px * scale, 512)
+                name = f"icon_{px}x{px}{'@2x' if scale == 2 else ''}.png"
+                subprocess.run(["sips", "-z", str(size), str(size), str(src), "--out", str(iconset / name)],
+                               check=True, capture_output=True)
+        subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(resources / "AppIcon.icns")],
+                       check=True, capture_output=True)
+        return True
+    except (OSError, subprocess.CalledProcessError):
+        return False
+    finally:
+        shutil.rmtree(iconset, ignore_errors=True)
+
+
 def build(dest: Path = APP) -> Path:
     """Compile with swiftc, wrap in an .app bundle (menu bar only, no Dock icon) and sign it (see signing_identity)."""
     tmp = dest.with_name(dest.name + ".building")
@@ -76,11 +98,13 @@ def build(dest: Path = APP) -> Path:
     macos = tmp / "Contents" / "MacOS"
     macos.mkdir(parents=True)
     subprocess.run(["swiftc", "-O", "-o", str(macos / "DeskDeckHelper"), str(SOURCE)], check=True)
+    icon = _make_icon(tmp / "Contents" / "Resources")
     with open(tmp / "Contents" / "Info.plist", "wb") as f:
         plistlib.dump({"CFBundleIdentifier": BUNDLE_ID, "CFBundleName": "Desk Deck Helper",
                        "CFBundleDisplayName": "Desk Deck Helper", "CFBundleExecutable": "DeskDeckHelper",
                        "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0", "CFBundleVersion": "1",
                        "LSMinimumSystemVersion": "13.0", "LSUIElement": True,
+                       **({"CFBundleIconFile": "AppIcon"} if icon else {}),
                        "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
                        "CFBundleShortVersionString": __version__, "DDIssuesURL": issues_url()}, f)
     subprocess.run(["codesign", "--force", "--sign", signing_identity(), "--identifier", BUNDLE_ID, str(tmp)], check=True,
