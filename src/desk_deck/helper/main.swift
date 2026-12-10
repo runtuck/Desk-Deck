@@ -829,6 +829,27 @@ final class Watcher {
     }
 }
 
+/// The menu bar icon: the phone app's 2x2 grid (one bright square), dimmed when Desk Deck is off. When a newer
+/// release is out, the bright square turns the app's orange. Drawn at draw time so it follows the menu bar's light or
+/// dark look.
+let accent = NSColor(srgbRed: 0.85, green: 0.45, blue: 0.30, alpha: 1)
+
+func menuIcon(on: Bool, update: Bool) -> NSImage {
+    let img = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+        let ink = NSColor.labelColor
+        let cells: [(CGFloat, CGFloat)] = [(2, 10), (10, 10), (2, 2), (10, 2)]          // top left first
+        for (i, (x, y)) in cells.enumerated() {
+            let a: CGFloat = on ? (i == 0 ? 1 : 0.45) : (i == 0 ? 0.4 : 0.18)
+            (i == 0 && update ? accent.withAlphaComponent(on ? 1 : 0.6) : ink.withAlphaComponent(a)).setFill()
+            NSBezierPath(roundedRect: NSRect(x: x, y: y, width: 6, height: 6), xRadius: 1.6, yRadius: 1.6).fill()
+        }
+        return true
+    }
+    img.isTemplate = false
+    img.accessibilityDescription = on ? (update ? "Desk Deck on, update available" : "Desk Deck on") : "Desk Deck off"
+    return img
+}
+
 final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let menu = NSMenu()
@@ -840,6 +861,7 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let updateItem = NSMenuItem(title: "", action: #selector(showSettings), keyEquivalent: "")
     let checkItem = NSMenuItem(title: "Check for Updates…", action: #selector(checkUpdates), keyEquivalent: "")
     var updateTimer: Timer?
+    var updateReady = false          // a newer release is out: the menu bar icon turns yellow
     let model = Model()
     let watcher = Watcher()
     var window: NSWindow?
@@ -863,7 +885,7 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refresh()
         watcher.start()
         loadUpdate()
-        updateTimer = Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in self?.loadUpdate() }
+        updateTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.loadUpdate() }
         if args.first == "settings" { showSettings() }
     }
 
@@ -871,10 +893,14 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Shows "Update Available" in the menu when Desk Deck knows of a newer release.
     func loadUpdate() {
-        guard isRunning() else { updateItem.isHidden = true; return }
+        guard isRunning() else { updateItem.isHidden = true; updateReady = false; refresh(); return }
         call("GET", "/update") { data in
             let u = data.flatMap { try? JSONDecoder().decode(UpdateInfo.self, from: $0) }
             self.updateItem.isHidden = !(u?.available ?? false)
+            if self.updateReady != (u?.available ?? false) {
+                self.updateReady = u?.available ?? false
+                self.refresh()
+            }
             if let u = u, u.available {
                 self.updateItem.attributedTitle = NSAttributedString(string: "Update Available: \(u.latest)…",
                     attributes: [.font: NSFont.menuFont(ofSize: 0).withTraits(.bold)])
@@ -889,8 +915,7 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func refresh() {
         let on = isRunning()
-        item.button?.image = NSImage(systemSymbolName: on ? "iphone.gen3" : "iphone.gen3.slash",
-                                     accessibilityDescription: on ? "Desk Deck on" : "Desk Deck off")
+        item.button?.image = menuIcon(on: on, update: updateReady)
         state.title = on ? "Desk Deck is on" : "Desk Deck is off"
         toggle.title = on ? "Turn Off" : "Turn On"
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
