@@ -99,6 +99,7 @@ struct Device: Decodable, Identifiable {
 
 struct Status: Decodable {
     let phone_url: String
+    let ip_url: String?
     let code: String?
     let at_home: Bool
     let home_set: Bool
@@ -711,6 +712,10 @@ struct SettingsView: View {
                                      : "Press New pairing code, then scan the QR code with the phone's camera.")
                                     .fixedSize(horizontal: false, vertical: true)
                                 Text(s.phone_url).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                                if let ip = s.ip_url, ip != s.phone_url {
+                                    Text("If that name doesn't open on the phone: \(ip)").font(.caption).foregroundStyle(.secondary)
+                                        .textSelection(.enabled)
+                                }
                                 if let code = s.code {
                                     Text(code).font(.system(size: 30, weight: .bold, design: .monospaced))
                                         .textSelection(.enabled)

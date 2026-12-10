@@ -39,6 +39,7 @@ class State:
         self.started = time.time()
         self.router = mac.gateway_mac()
         self.lan = mac.lan_ip()
+        self.local = mac.local_name()
         self.hostname = socket.gethostname().lower()
 
     def at_home(self) -> bool:
@@ -47,11 +48,16 @@ class State:
 
     def phone_hosts(self) -> set[str]:
         name = self.hostname if self.hostname.endswith(".local") else self.hostname + ".local"
-        return {self.lan, "127.0.0.1", "localhost", name}
+        return {self.lan, "127.0.0.1", "localhost", name} | ({self.local} if self.local else set())
 
     def poll_network(self) -> None:
         self.router = mac.gateway_mac()
         self.lan = mac.lan_ip()
+        self.local = mac.local_name() or self.local
+
+    def phone_url(self) -> str:
+        """The address phones use: the Mac's .local name, which survives the router changing its IP; else the IP."""
+        return f"http://{self.local or self.lan}:{self.cfg.port}/"
 
     def poll_badges(self) -> None:
         self.cfg.reload_if_changed()
@@ -225,8 +231,8 @@ def create_app(state: State | None = None, poll: bool = True) -> FastAPI:
         local_only(request)
         st.cfg.reload_if_changed()
         code = st.devices.current_code()
-        url = f"http://{st.lan}:{st.cfg.port}/"
-        return {"phone_url": url, "pair_url": f"{url}?pair={code}" if code else url, "code": code,
+        url = st.phone_url()
+        return {"phone_url": url, "ip_url": f"http://{st.lan}:{st.cfg.port}/", "pair_url": f"{url}?pair={code}" if code else url, "code": code,
                 "at_home": st.at_home(), "home_set": bool(st.cfg.home_router), "router": st.router,
                 "devices": st.devices.public(), "problems": st.cfg.problems, "buttons": len(st.cfg.buttons),
                 "config_path": str(st.cfg.path), "hooks": claude.hooks_installed(), "sessions": len(st.sessions.items),

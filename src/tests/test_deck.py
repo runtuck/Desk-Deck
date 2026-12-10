@@ -22,6 +22,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(mac, "badge", lambda a: "3" if a == "Microsoft Outlook" else None)
     monkeypatch.setattr(mac, "gateway_mac", lambda: "aa:bb:cc:dd:ee:01")
     monkeypatch.setattr(mac, "lan_ip", lambda: "192.168.1.50")
+    monkeypatch.setattr(mac, "local_name", lambda: "")        # no Bonjour name: phones get the IP (tests that want one set it)
     st = server.State()
     st.cfg.set_home_router("aa:bb:cc:dd:ee:01")
     app = server.create_app(st, poll=False)
@@ -815,6 +816,20 @@ def test_scan_to_pair_puts_code_in_page_and_manifest(env):
     assert phone.get("/manifest.webmanifest?pair=12345x").json()["start_url"] == "/"
     assert phone.post("/api/pair", json={"code": code, "name": "iPhone"}).status_code == 200
     assert local.get("/admin/api/status").json()["pair_url"] == "http://192.168.1.50:8770/"   # used: plain address
+
+
+def test_phone_link_uses_the_macs_local_name_and_accepts_it(env):
+    from fastapi.testclient import TestClient
+    st, phone, local, _, _ = env
+    st.local = "deskmac.local"
+    s = local.get("/admin/api/status").json()
+    assert s["phone_url"] == "http://deskmac.local:8770/" and s["ip_url"] == "http://192.168.1.50:8770/"
+    by_name = TestClient(phone.app, base_url="http://deskmac.local:8770", client=("192.168.1.77", 50000))
+    by_ip = phone
+    headers = paired(st, by_ip)
+    assert by_name.get("/api/state", headers=headers).status_code == 200            # the name works like the IP
+    other = TestClient(phone.app, base_url="http://evil.example:8770", client=("192.168.1.77", 50000))
+    assert other.get("/api/state", headers=headers).status_code == 403             # anything else is still refused
 
 
 def test_health_reports_what_desk_deck_can_see(env):

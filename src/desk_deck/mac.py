@@ -188,6 +188,17 @@ def icon_png(name: str) -> Path | None:
     return out if out.exists() else None
 
 
+def local_name() -> str:
+    """This Mac's Bonjour name (System Settings > General > Sharing > Local hostname) plus ".local", or "". Phones
+    find it on the home network by name, so it keeps working when the router hands the Mac a new address."""
+    try:
+        out = subprocess.run(["scutil", "--get", "LocalHostName"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    name = out.stdout.strip().lower()
+    return f"{name}.local" if out.returncode == 0 and re.fullmatch(r"[a-z0-9-]{1,63}", name) else ""
+
+
 def lan_ip() -> str:
     """This Mac's address on the home network (no packet is sent: a UDP connect only picks the route)."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

@@ -36,6 +36,10 @@ Desk Deck at login, adds the Claude Code hooks, offers a local signing certifica
 
 No QR scanner handy? Open the address shown in Settings on the phone and type the 6-digit code.
 
+The address uses your Mac's name (`http://<your-mac>.local:8770/`), not its network number, so the Home Screen app
+keeps working when your router gives the Mac a new address. If the name doesn't open on your phone, Settings also
+shows the number to use instead.
+
 ## Commands
 
 | Command (`.venv/bin/python -m desk_deck ...`) | What it does |
