@@ -9,6 +9,8 @@ import platform
 import json
 import re
 import socket
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -317,6 +319,26 @@ def create_app(state: State | None = None, poll: bool = True) -> FastAPI:
         why = st.updates.install()
         if why:
             raise HTTPException(409, why)
+        return {"ok": True}
+
+    @app.post("/admin/api/uninstall")
+    async def admin_uninstall(request: Request):
+        """Starts `desk-deck uninstall` (`--all` when asked) in its own process: it stops this server and removes the
+        helper that asked, so it must outlive both. The helper asks "are you sure" first."""
+        local_only(request)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict) or not isinstance(body.get("all", False), bool):
+            raise HTTPException(400, "all must be true or false")
+        from . import updates
+        cmd = [sys.executable, "-m", "desk_deck", "uninstall"] + (["--all"] if body.get("all") else [])
+        try:
+            updates._spawn(cmd, cwd=str(updates.REPO), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError as e:
+            raise HTTPException(500, f"Couldn't start the uninstall: {e}")
         return {"ok": True}
 
     @app.delete("/admin/api/devices/{device_id}")

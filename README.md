@@ -50,6 +50,10 @@ No QR scanner handy? Open the address shown in Settings on the phone and type th
 | `uninstall` | Remove the hooks, the login item, Desk Deck Helper and its signing certificate. Config and paired phones are kept |
 | `uninstall --all` | The same, and also delete config, paired phones and logs |
 
+You can also uninstall from Desk Deck Helper: **Settings > Uninstall > Uninstall Desk Deck…**. It asks you to
+confirm first, with a choice to keep your setup (buttons and paired phones) or delete it too. Either way the Desk Deck
+folder itself stays; delete it to remove the code.
+
 ## Buttons
 
 Open **Desk Deck Helper > Settings > Buttons**:

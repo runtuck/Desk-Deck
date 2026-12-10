@@ -1130,3 +1130,17 @@ def test_cloud_session_left_running_with_an_idle_worker_counts_as_finished(env):
     st.sessions.scan(root)
     s = st.sessions.public()[0]
     assert s["state"] == "unread" and s["alert"] > 0               # finished while we watched
+
+
+def test_uninstall_from_settings_runs_the_command_in_its_own_process(env, monkeypatch):
+    import sys
+    from desk_deck import updates
+    st, phone, admin, _, _ = env
+    started = []
+    monkeypatch.setattr(updates, "_spawn", lambda cmd, **kw: started.append((cmd, kw.get("start_new_session"))))
+    assert admin.post("/admin/api/uninstall", json={"all": False}).status_code == 200
+    assert admin.post("/admin/api/uninstall", json={"all": True}).status_code == 200
+    assert admin.post("/admin/api/uninstall", json={"all": "yes"}).status_code == 400
+    assert phone.post("/admin/api/uninstall", json={"all": True}).status_code == 403     # only from this Mac
+    assert started == [([sys.executable, "-m", "desk_deck", "uninstall"], True),
+                       ([sys.executable, "-m", "desk_deck", "uninstall", "--all"], True)]

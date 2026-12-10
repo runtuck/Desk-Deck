@@ -319,6 +319,7 @@ final class Model: ObservableObject {
 
     // ----- updates -----
     @Published var updateNote = ""
+    @Published var uninstallNote = ""
     @Published var checkingNow = false
     func checkForUpdates() {
         checkingNow = true
@@ -335,6 +336,14 @@ final class Model: ObservableObject {
         send("POST", "/update/install") { _, err in
             self.updateNote = err ?? ""          // while it runs, the Updates section shows its own progress
             self.refresh()
+        }
+    }
+    /// Starts `desk-deck uninstall` (with --all when deleteSetup). It stops Desk Deck and removes this helper,
+    /// so this app quits partway through.
+    func uninstall(deleteSetup: Bool) {
+        updateNote = ""
+        send("POST", "/uninstall", json: ["all": deleteSetup]) { _, err in
+            self.uninstallNote = err.map { "Couldn't uninstall: \($0)" } ?? "Uninstalling… Desk Deck and this helper will close."
         }
     }
     func setHome() {
@@ -646,6 +655,32 @@ struct UpdatesSection: View {
     }
 }
 
+struct UninstallSection: View {
+    @ObservedObject var m: Model
+    @State private var confirming = false
+
+    var body: some View {
+        Section(title: "Uninstall") {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Remove Desk Deck from this Mac.").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Uninstall Desk Deck…", role: .destructive) { confirming = true }
+            }
+            if !m.uninstallNote.isEmpty {
+                Text(m.uninstallNote).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .confirmationDialog("Are you sure you want to uninstall Desk Deck?", isPresented: $confirming,
+                            titleVisibility: .visible) {
+            Button("Uninstall, keep my setup", role: .destructive) { m.uninstall(deleteSetup: false) }
+            Button("Uninstall and delete my setup", role: .destructive) { m.uninstall(deleteSetup: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This stops Desk Deck and removes its Claude Code hooks, its login item, this helper and its signing certificate. Your phone stops updating.\n\nKeep my setup: your buttons and paired phones stay, so reinstalling picks up where you left off.\nDelete my setup: removes those too.\n\nThe Desk Deck folder itself stays; delete it to remove the code.")
+        }
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var m: Model
     @State private var removing: Device?
@@ -728,6 +763,7 @@ struct SettingsView: View {
                         }
                     }
                     if let u = s.update { UpdatesSection(m: m, u: u) }
+                    UninstallSection(m: m)
                 } else {
                     Text("Waiting for Desk Deck…").foregroundStyle(.secondary)
                 }
