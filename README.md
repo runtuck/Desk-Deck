@@ -80,6 +80,8 @@ Buttons can only be changed on the Mac; the phone can press them, never edit the
   chat plus every task it started, with the most urgent one (needs you, then done) on the second line. The app only
   saves a Project's news to this cache when it fetches it, which can be when you open the Project, so a Project task
   can show up on the phone later than a Code-tab session does.
+  A Project task that runs on this Mac instead of the cloud joins the same row: the app marks it as a Project thread,
+  and Desk Deck reads which Project from the top of its transcript.
 - **Started on their own**: a Code-tab session that starts and finishes without you (a scheduled task, one started by
   a Project or another session) shows as done (unread) if you have not opened it since.
 - **Seen**: a session you are looking at in the Claude app counts as seen (no chime, no unread), from the app's log

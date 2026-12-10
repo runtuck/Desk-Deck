@@ -427,7 +427,7 @@ def _app_focus(tmp, sid, at):
 
 
 def _app_rec(tmp, sid, turn=False, title="Local session (from a project)", cwd="/Users/x/Projects/Recipe Box",
-             archived=False, active=None, focused=None, edge=None):
+             archived=False, active=None, focused=None, edge=None, thread=False):
     import time
     d = tmp / "app-sessions" / "org" / "acct"
     d.mkdir(parents=True, exist_ok=True)
@@ -435,7 +435,7 @@ def _app_rec(tmp, sid, turn=False, title="Local session (from a project)", cwd="
     (d / f"local_{sid}.json").write_text(json.dumps({
         "sessionId": f"local_{sid}", "cliSessionId": sid, "title": title, "cwd": cwd, "isArchived": archived,
         "turnOpenAt": now if turn else None, "lastActivityAt": active or now, "lastFocusedAt": focused,
-        "lastTurnEdgeAt": edge}))
+        "lastTurnEdgeAt": edge, **({"remoteControlSpawn": {"projectThreadChild": True}} if thread else {})}))
 
 
 def test_project_chat_without_a_process_shows_and_finishes(env):
@@ -916,6 +916,37 @@ def test_clearing_a_project_row_clears_all_its_tasks(env):
     st.sessions._cloud_at = 0
     st.sessions.scan(root)
     assert st.sessions.public() == []
+
+
+def test_project_thread_running_on_this_mac_joins_its_project_row(env):
+    st, _, _, _, tmp = env
+    root = tmp / "claude" / "sessions"
+    root.mkdir(parents=True, exist_ok=True)
+    _blob(tmp, "gd", {"conversationUuid": "project:chan_01GARDEN00", "s": [
+        _cloud("session_01Gard00000", 'Project coordinator ("Garden Planner")', ago=5)]})
+    _app_rec(tmp, "t1", turn=True, cwd="/Users/x/Projects/Garden", thread=True)
+    _app_rec(tmp, "solo", turn=True, title="Fix the gate", cwd="/Users/x/Projects/Gate")
+    log = tmp / "claude" / "projects" / "-Users-x-Projects-Garden" / "t1.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text(json.dumps({"type": "attachment", "content": '## Where you are\n\nProject: "Garden Planner" '
+                                                                 '(id: `chan_01GARDEN00`)\nVisibility: private.'}) + "\n")
+    st.sessions.scan(root)
+    rows = st.sessions.public()
+    assert sorted(r["title"] for r in rows) == ["Fix the gate", "Garden Planner"]        # the thread joined its Project
+    garden = next(r for r in rows if r["title"] == "Garden Planner")
+    assert garden["state"] == "working" and garden["id"] == "session_01Gard00000"
+    assert garden["message"].startswith("Task on this Mac")
+    assert st.sessions.dismiss(garden["id"])                                              # clears as one
+    assert [r["title"] for r in st.sessions.public()] == ["Fix the gate"]
+
+
+def test_project_thread_without_a_project_header_stays_its_own_row(env):
+    st, _, _, _, tmp = env
+    root = tmp / "claude" / "sessions"
+    root.mkdir(parents=True, exist_ok=True)
+    _app_rec(tmp, "t2", turn=True, title="Sort seeds", thread=True)                     # no transcript yet
+    st.sessions.scan(root)
+    assert [r["title"] for r in st.sessions.public()] == ["Sort seeds"]
 
 
 def test_session_that_finished_on_its_own_before_first_sight_is_unread(env):

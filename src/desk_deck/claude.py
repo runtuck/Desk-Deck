@@ -34,6 +34,7 @@ PROJECT_ID = re.compile(r"chan_\w{6,120}")                     # same rule the a
 CLOUD_SESSION_ID = re.compile(r"session_[A-Za-z0-9]{8,64}")
 APP_SESSION_ID = re.compile(r"local_[A-Za-z0-9-]{1,64}")     # the Claude app's session ids (same rule the app uses)
 IDLE_SHOW = 30 * 60        # an idle session drops off the phone after this long with no activity
+THREAD_RETRY = 30.0         # a Project thread whose transcript doesn't name its Project yet: look again after this
 VIEW_FOR = 15.0            # Desk Deck Helper re-reports what is on screen every 10 s; older reports no longer count
 CLOUD_EVERY = 3.0          # how often the app's claude.ai cache is looked at
 WORKER_GRACE = 60.0        # a cloud session marked running with an idle worker this long has finished
@@ -87,6 +88,7 @@ class Sessions:
         self.seq = 0          # bumps on every change; an alert number above what the phone has seen makes it chime
         self._scanned = 0.0
         self._rec_cache: dict[str, tuple] = {}       # app session file -> (mtime, the fields we use)
+        self._threads: dict[str, tuple] = {}         # local Project thread id -> (channel, name, when looked)
         self._cloud = CloudCache()
         self._focus = FocusLog()
         self._cloud_at = 0.0
@@ -156,15 +158,15 @@ class Sessions:
         f = self._focus.focused
         if f and (s.get("host_session") == f or s["id"] == f):
             return True
-        return bool(s.get("from_cloud") and self._view and time.time() - self._view_at < VIEW_FOR
+        return bool(s.get("channel") or s.get("from_cloud")) and bool(self._view and time.time() - self._view_at < VIEW_FOR
                     and (s["id"] in self._view or s.get("channel") in self._view))
 
     def _group(self, s: dict) -> list[dict]:
         """A Project's coordinator chat and every task it started: one row on the phone, read or cleared together."""
-        ch = s.get("channel") if s.get("from_cloud") else ""
+        ch = s.get("channel", "")
         if not ch:
             return [s]
-        return [v for v in self.items.values() if v.get("from_cloud") and v.get("channel") == ch]
+        return [v for v in self.items.values() if v.get("channel") == ch]
 
     @staticmethod
     def _finished_unseen(r: dict | None, now: float) -> bool:
@@ -328,6 +330,16 @@ class Sessions:
                     s["active"] = r["active"]
                 if s["state"] == "unread" and r["focused"] and r["focused"] > s["updated"] + 1:
                     self._set(s, "idle")                                 # you opened it in the Claude app since
+            for sid, r in recs.items():
+                s = self.items.get(sid)
+                if not s or not r.get("thread") or s.get("channel"):
+                    continue
+                ch, name, at = self._threads.get(sid, ("", "", 0.0))
+                if not ch and now - at > THREAD_RETRY:
+                    ch, name = thread_project(sid)
+                    self._threads[sid] = (ch, name, now)
+                if ch:
+                    s["channel"], s["project_name"] = ch, name           # one row with its Project on the phone
             self._merge_cloud(cloud, now)
             if focused:
                 for s in self.items.values():
@@ -425,7 +437,7 @@ class Sessions:
                      and not (v["state"] == "idle" and now - max(v["updated"], v.get("active") or 0) > IDLE_SHOW)]
             rows, projects = [], {}
             for v in shown:
-                ch = v.get("channel") if v.get("from_cloud") else ""
+                ch = v.get("channel", "")
                 if ch:
                     projects.setdefault(ch, []).append(v)
                 else:
@@ -442,12 +454,14 @@ class Sessions:
         row = {k: top.get(k) for k in FIELDS}
         if lead:
             row["id"], row["title"] = lead["id"], lead["title"]
-        elif top.get("project") not in ("", "cloud", "project"):
-            row["title"] = top["project"]
+        else:
+            row["title"] = next((v["project_name"] for v in members if v.get("project_name")), "") or \
+                (top["project"] if top.get("project") not in ("", "cloud", "project") else row["title"])
         row["project"] = "project"
         if top is not lead:                              # a task: say which one on the second line
-            row["prompt"] = top["title"]
-            row["message"] = _clean(f'{top["title"]}: {top["message"]}' if top["message"] else top["title"], 220)
+            label = top["title"] or "Task on this Mac"
+            row["prompt"] = label
+            row["message"] = _clean(f'{label}: {top["message"]}' if top["message"] else label, 220)
         row["alert"] = max(v.get("alert") or 0 for v in members)
         return row
 
@@ -487,7 +501,7 @@ class Sessions:
             keys.discard("")
             self._view, self._view_at = keys, time.time()
             return sum(self._seen(s) for s in list(self.items.values())
-                       if s.get("from_cloud") and (s["id"] in keys or s.get("channel") in keys))
+                       if (s.get("from_cloud") or s.get("channel")) and (s["id"] in keys or s.get("channel") in keys))
 
     def dismiss(self, sid: str) -> bool:
         """Clear a session from the phone: finished ones count as read; it comes back when something new happens."""
@@ -561,7 +575,29 @@ def _read_app_record(f: Path) -> dict | None:
         title = ""                         # the app's placeholder before a session is named; show the folder instead
     return {"cli": cli, "host": host, "title": title, "project": _project(d.get("cwd")),
             "turn": bool(d.get("turnOpenAt")), "focused": _ms(d.get("lastFocusedAt")), "edge": _ms(d.get("lastTurnEdgeAt")),
-            "active": _ms(d.get("lastActivityAt"))}
+            "active": _ms(d.get("lastActivityAt")),
+            "thread": bool((d.get("remoteControlSpawn") or {}).get("projectThreadChild"))
+            if isinstance(d.get("remoteControlSpawn"), dict) else False}
+
+
+THREAD_PROJECT = re.compile(rb'Project: \\?"(.{1,120}?)\\?" \(id: `(chan_\w{6,120})`\)|<project id=\\?"(chan_\w{6,120})\\?"')
+
+
+def thread_project(cli: str) -> tuple[str, str]:
+    """(channel, Project name) for a Project thread running on this Mac, from the head of its transcript, where the
+    app writes "Project: "<name>" (id: `chan_...`)". ("", "") if the transcript isn't there or doesn't say."""
+    try:
+        files = list((claude_home() / "projects").glob(f"*/{cli}.jsonl"))
+        with open(files[0], "rb") as f:
+            head = f.read(1024 * 1024)
+    except (OSError, IndexError):
+        return "", ""
+    m = THREAD_PROJECT.search(head)
+    if not m:
+        return "", ""
+    if m.group(2):
+        return m.group(2).decode(), _clean(m.group(1).decode("utf-8", "replace"), 60)
+    return m.group(3).decode(), ""
 
 
 FOCUS_LINE = re.compile(rb"setFocusedSession: sessionId=([A-Za-z0-9_-]{1,80}|null)")
