@@ -652,10 +652,11 @@ struct SettingsView: View {
     }
 }
 
-// ---------- which project window is on screen ----------
-// Sessions in Claude's main window are tracked from Claude's own log. A project's own window logs nothing, so while
-// Claude is in front the helper reports the focused window's title (the project's name) and Desk Deck counts that
-// project's chat as seen. The check runs only while Claude is the frontmost app, every 3 s. Needs Accessibility.
+// ---------- which Project or cloud chat is on screen ----------
+// Code-tab sessions are tracked from Claude's own log. Projects and cloud chats log nothing, so while Claude is in
+// front the helper reports the focused window's title and the address of the page it shows (it holds the Project's
+// or session's id), and Desk Deck counts that chat as read. Runs only while Claude is the frontmost app, every 3 s,
+// re-sending every 10 s; sends an empty report when Claude goes to the background. Needs Accessibility.
 
 final class Watcher {
     private var timer: Timer?
@@ -681,9 +682,34 @@ final class Watcher {
     }
 
     private func pause() {
+        let wasRunning = timer != nil
         timer?.invalidate()
         timer = nil
         last = ""
+        if wasRunning { send(window: "", url: "") }          // nothing of Claude's is on screen now
+    }
+
+    /// The address of the page in the window: the first web area's AXURL. Does not look inside web pages.
+    private func pageURL(_ el: AXUIElement, _ depth: Int = 0) -> String? {
+        if depth > 16 { return nil }
+        if (attr(el, kAXRoleAttribute) as? String) == "AXWebArea" {
+            if let u = attr(el, "AXURL") as? URL { return u.absoluteString }
+            return attr(el, "AXURL") as? String
+        }
+        for c in children(el) {
+            if let u = pageURL(c, depth + 1) { return u }
+        }
+        return nil
+    }
+
+    private func send(window: String, url: String) {
+        guard let body = try? JSONSerialization.data(withJSONObject: ["window": window, "url": url]) else { return }
+        var req = URLRequest(url: URL(string: api + "/viewing")!)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+        req.timeoutInterval = 2
+        URLSession.shared.dataTask(with: req).resume()
     }
 
     private func tick() {
@@ -691,18 +717,14 @@ final class Watcher {
               let front = NSWorkspace.shared.frontmostApplication, front.bundleIdentifier == claudeBundle else { return }
         let appEl = AXUIElementCreateApplication(front.processIdentifier)
         guard let winObj = attr(appEl, kAXFocusedWindowAttribute) else { return }
-        let window = title(winObj as! AXUIElement)
-        guard !window.isEmpty, window != "Claude" else { last = ""; return }   // the main window: Claude's log covers it
-        if window == last && Date().timeIntervalSince(lastAt) < 15 { return }
-        last = window
+        let win = winObj as! AXUIElement
+        let window = title(win)
+        let url = pageURL(win) ?? ""
+        let key = window + "\n" + url
+        if key == last && Date().timeIntervalSince(lastAt) < 10 { return }
+        last = key
         lastAt = Date()
-        guard let body = try? JSONSerialization.data(withJSONObject: ["window": window]) else { return }
-        var req = URLRequest(url: URL(string: api + "/viewing")!)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = body
-        req.timeoutInterval = 2
-        URLSession.shared.dataTask(with: req).resume()
+        send(window: window, url: url)
     }
 }
 

@@ -34,6 +34,7 @@ PROJECT_ID = re.compile(r"chan_\w{6,120}")                     # same rule the a
 CLOUD_SESSION_ID = re.compile(r"session_[A-Za-z0-9]{8,64}")
 APP_SESSION_ID = re.compile(r"local_[A-Za-z0-9-]{1,64}")     # the Claude app's session ids (same rule the app uses)
 IDLE_SHOW = 30 * 60        # an idle session drops off the phone after this long with no activity
+VIEW_FOR = 15.0            # Desk Deck Helper re-reports what is on screen every 10 s; older reports no longer count
 CLOUD_EVERY = 3.0          # how often the app's claude.ai cache is looked at
 ORDER = {"waiting": 0, "unread": 1, "working": 2, "idle": 3}
 FIELDS = ("id", "title", "project", "prompt", "message", "state", "where", "alert", "updated")
@@ -89,6 +90,10 @@ class Sessions:
         self._focus = FocusLog()
         self._cloud_at = 0.0
         self._cloud_last: dict[str, dict] = {}
+        self._booted = False                         # the first scan is done: later first sights are news
+        self._view: set[str] = set()                 # project channels / cloud session ids on screen (Helper)
+        self._view_at = 0.0
+        self.page_reports = 0                        # Helper reports that carried a page address, since start
 
     # ---------- state changes (caller holds the lock) ----------
     def _new(self, sid: str) -> dict:
@@ -130,6 +135,9 @@ class Sessions:
         else:
             out.append(row("Seen in the Claude app", "warn",
                            "No focus lines in the Claude app's log yet: switch sessions in Claude, or a Claude update changed it"))
+        out.append(row("Project pages on screen", "ok" if self.page_reports else "warn",
+                       "Desk Deck Helper reports which page Claude shows" if self.page_reports else
+                       "No reports yet: Desk Deck Helper needs Accessibility, and Claude must be in front once"))
         return out
 
     def _mark_read(self, s: dict) -> None:
@@ -145,7 +153,31 @@ class Sessions:
 
     def _on_screen(self, s: dict) -> bool:
         f = self._focus.focused
-        return bool(f) and (s.get("host_session") == f or s["id"] == f)
+        if f and (s.get("host_session") == f or s["id"] == f):
+            return True
+        return bool(s.get("from_cloud") and self._view and time.time() - self._view_at < VIEW_FOR
+                    and (s["id"] in self._view or s.get("channel") in self._view))
+
+    def _group(self, s: dict) -> list[dict]:
+        """A Project's coordinator chat and every task it started: one row on the phone, read or cleared together."""
+        ch = s.get("channel") if s.get("from_cloud") else ""
+        if not ch:
+            return [s]
+        return [v for v in self.items.values() if v.get("from_cloud") and v.get("channel") == ch]
+
+    @staticmethod
+    def _finished_unseen(r: dict | None, now: float) -> bool:
+        """An app record whose last turn ended recently and was never opened since: a session that started and
+        finished on its own (scheduled task, started by a Project or another session) before Desk Deck saw it."""
+        return bool(r and not r["turn"] and r.get("edge") and r["edge"] > (r["focused"] or 0) + 1
+                    and now - r["edge"] < IDLE_SHOW)
+
+    def _first_unread(self, s: dict, r: dict) -> None:
+        if self._booted:
+            self._set(s, "unread")                      # new since Desk Deck started: chime
+        else:
+            s.update(state="unread", updated=r["edge"])  # was there before Desk Deck looked: flag, no chime
+            self.seq += 1
 
     def _set(self, s: dict, state: str, message: str | None = None) -> None:
         if message is not None:
@@ -225,6 +257,7 @@ class Sessions:
         focused = self._focus.read()
         with self._lock:
             for sid, d in live.items():
+                fresh = sid not in self.items
                 s = self._new(sid)
                 s["from_file"] = True
                 s["title"] = _clean(d.get("name"), 60)
@@ -251,6 +284,8 @@ class Sessions:
                         self._set(s, "unread", s["message"] or None)     # finished while we watched
                     elif prev is None and s["state"] == "working":
                         self._set(s, "idle")
+                    elif fresh and self._finished_unseen(recs.get(sid), now):
+                        self._first_unread(s, recs[sid])
                 elif status and s.get("seen_live") != status:             # any other status: it is asking you something
                     self._set(s, "waiting", s["message"] or "Needs your input")
                 if sid in recs:
@@ -282,6 +317,8 @@ class Sessions:
                     self._set(s, "unread", s["message"] or None)         # the turn ended while we watched
                 elif prev is None and s["state"] == "working":
                     self._set(s, "idle")
+                elif fresh and self._finished_unseen(r, now):
+                    self._first_unread(s, r)
             for sid, s in self.items.items():
                 r = recs.get(sid)
                 if not r:
@@ -304,6 +341,7 @@ class Sessions:
             for sid in [k for k, v in self.items.items() if not v.get("from_file") and not v.get("from_app")
                         and time.time() - v["updated"] > STALE]:
                 del self.items[sid]
+            self._booted = True
 
     def _merge_cloud(self, cloud: dict[str, dict], now: float) -> None:
         """Cloud sessions take the app's own status: working, needs you, idle. Unread is the app's flag, or a turn we
@@ -318,6 +356,7 @@ class Sessions:
             s["where"] = "cloud"
             s["channel"], s["window"] = c.get("channel", ""), c.get("window", "")
             m = PROJECT_TITLE.match(c["title"])
+            s["coordinator"] = bool(m)
             s["title"] = m.group(1) if m else c["title"]        # a project's own coordinator chat: show the project
             s["project"] = "project" if m else (c["project"] or "cloud")
             was_busy = s.get("cloud_busy", False) and not fresh
@@ -380,10 +419,35 @@ class Sessions:
         self.scan()
         with self._lock:
             now = time.time()
-            rows = [{k: v.get(k) for k in FIELDS} for v in self.items.values()
-                    if not v.get("hidden")
-                    and not (v["state"] == "idle" and now - max(v["updated"], v.get("active") or 0) > IDLE_SHOW)]
+            shown = [v for v in self.items.values() if not v.get("hidden")
+                     and not (v["state"] == "idle" and now - max(v["updated"], v.get("active") or 0) > IDLE_SHOW)]
+            rows, projects = [], {}
+            for v in shown:
+                ch = v.get("channel") if v.get("from_cloud") else ""
+                if ch:
+                    projects.setdefault(ch, []).append(v)
+                else:
+                    rows.append({k: v.get(k) for k in FIELDS})
+            rows += [self._project_row(ch, members) for ch, members in projects.items()]
         return sorted(rows, key=lambda s: (ORDER.get(s["state"], 9), -(s["updated"] or 0)))
+
+    def _project_row(self, ch: str, members: list[dict]) -> dict:
+        """One row per Project, named after it and showing its most urgent chat: a task that needs you or finished
+        shows its own title on the second line. Opening or clearing the row covers the whole Project."""
+        lead = next((v for v in self.items.values()
+                     if v.get("from_cloud") and v.get("channel") == ch and v.get("coordinator")), None)
+        top = min(members, key=lambda v: (ORDER.get(v["state"], 9), -(v["updated"] or 0)))
+        row = {k: top.get(k) for k in FIELDS}
+        if lead:
+            row["id"], row["title"] = lead["id"], lead["title"]
+        elif top.get("project") not in ("", "cloud", "project"):
+            row["title"] = top["project"]
+        row["project"] = "project"
+        if top is not lead:                              # a task: say which one on the second line
+            row["prompt"] = top["title"]
+            row["message"] = _clean(f'{top["title"]}: {top["message"]}' if top["message"] else top["title"], 220)
+        row["alert"] = max(v.get("alert") or 0 for v in members)
+        return row
 
     def _seen(self, s: dict) -> bool:
         """On screen in the Claude app: a session that needed you or had an unread reply goes back to idle and is not
@@ -397,17 +461,31 @@ class Sessions:
         self._set(s, "working" if busy else "idle")
         return True
 
-    def viewing(self, title: str, window: str = "") -> int:
-        """Desk Deck Helper: the focused Claude window's title while Claude is in front. Only a project's own window
-        (titled with the project's name) is used, matching that project's chat; sessions in the main window come
-        from the app's focus log instead (see FocusLog), which names the exact session. The page title is ignored:
-        it can lag behind what is on screen."""
-        window = window.strip()
-        if not window or window == "Claude":
-            return 0
+    def viewing(self, title: str, window: str = "", url: str = "") -> int:
+        """Desk Deck Helper, every few seconds while Claude is in front: the focused window's title and the address of
+        the page it shows. A Project (by its id in the address, or its own window titled with its name) counts as
+        read with every task it started; a cloud session's own page counts for that session. Code-tab sessions come
+        from the app's focus log instead (see FocusLog). The page title is ignored: it can lag behind the screen.
+        An empty report (Claude went to the background) means nothing is on screen."""
+        window, url = window.strip(), url.strip()
+        if url:
+            self.page_reports += 1
         with self._lock:
-            return sum(self._seen(s) for s in self.items.values()
-                       if s.get("from_cloud") and s.get("window") == window and s["title"] == window)
+            keys: set[str] = set()
+            m = PROJECT_ID.search(url)
+            if m:
+                keys.add(m.group(0))
+            m = CLOUD_SESSION_ID.search(url)
+            if m and m.group(0) in self.items:
+                s = self.items[m.group(0)]
+                keys.add(s["channel"] if s.get("coordinator") and s.get("channel") else s["id"])
+            if window and window != "Claude":
+                keys |= {s.get("channel") or s["id"] for s in self.items.values()
+                         if s.get("from_cloud") and s.get("window") == window and s["title"] == window}
+            keys.discard("")
+            self._view, self._view_at = keys, time.time()
+            return sum(self._seen(s) for s in list(self.items.values())
+                       if s.get("from_cloud") and (s["id"] in keys or s.get("channel") in keys))
 
     def dismiss(self, sid: str) -> bool:
         """Clear a session from the phone: finished ones count as read; it comes back when something new happens."""
@@ -415,14 +493,15 @@ class Sessions:
             s = self.items.get(sid)
             if not s:
                 return False
-            if s["state"] == "unread":
-                self._set(s, "idle")
-            if s.get("from_cloud"):
-                self._mark_read(s)       # cleared here counts as read, whatever the cache says
-            if s.get("from_file") or s.get("from_cloud") or s.get("from_app"):
-                s["hidden"] = True
-            else:
-                del self.items[sid]
+            for g in self._group(s):
+                if g["state"] == "unread" or (g["state"] == "waiting" and g.get("from_cloud")):
+                    self._set(g, "idle")     # a Project row clears as a whole; the cache may still say blocked
+                if g.get("from_cloud"):
+                    self._mark_read(g)       # cleared here counts as read, whatever the cache says
+                if g.get("from_file") or g.get("from_cloud") or g.get("from_app"):
+                    g["hidden"] = True
+                else:
+                    del self.items[g["id"]]
             self.seq += 1
             return True
 
@@ -435,10 +514,11 @@ class Sessions:
                 return False
             where, state, term, host = s.get("where"), s["state"], s.get("term", ""), s.get("host_session", "")
             channel, window = s.get("channel", ""), s.get("window", "")
-            if state == "unread":
-                self._set(s, "idle")
-            if where == "cloud":
-                self._mark_read(s)       # the cache still says unread until the app syncs
+            for g in self._group(s):
+                if g["state"] == "unread":
+                    self._set(g, "idle")
+                if where == "cloud":
+                    self._mark_read(g)   # the cache still says unread until the app syncs
         if where == "cloud":
             # A project session opens its project (the coordinator chat), in the project's own window when it has one;
             # any other cloud session opens by its own id. The app's links always load in its main window.
@@ -478,7 +558,7 @@ def _read_app_record(f: Path) -> dict | None:
     if title.startswith("Local session"):
         title = ""                         # the app's placeholder before a session is named; show the folder instead
     return {"cli": cli, "host": host, "title": title, "project": _project(d.get("cwd")),
-            "turn": bool(d.get("turnOpenAt")), "focused": _ms(d.get("lastFocusedAt")),
+            "turn": bool(d.get("turnOpenAt")), "focused": _ms(d.get("lastFocusedAt")), "edge": _ms(d.get("lastTurnEdgeAt")),
             "active": _ms(d.get("lastActivityAt"))}
 
 

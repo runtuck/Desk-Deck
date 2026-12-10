@@ -76,9 +76,15 @@ Buttons can only be changed on the Mac; the phone can press them, never edit the
   and from hooks that `install` adds to `~/.claude/settings.json` (UserPromptSubmit, Stop, Notification, SessionEnd).
 - <a id="claude-app-sessions"></a>**Claude app Project chats and cloud sessions**: from the Claude desktop app's local
   claude.ai cache (`~/Library/Application Support/Claude/IndexedDB/...`), read only, decoded in pure Python. These
-  run in the cloud, so this is the only place the Mac sees their status.
+  run in the cloud, so this is the only place the Mac sees their status. A Project shows as one row: its coordinator
+  chat plus every task it started, with the most urgent one (needs you, then done) on the second line. The app only
+  saves a Project's news to this cache when it fetches it, which can be when you open the Project, so a Project task
+  can show up on the phone later than a Code-tab session does.
+- **Started on their own**: a Code-tab session that starts and finishes without you (a scheduled task, one started by
+  a Project or another session) shows as done (unread) if you have not opened it since.
 - **Seen**: a session you are looking at in the Claude app counts as seen (no chime, no unread), from the app's log
-  (`~/Library/Logs/Claude/main.log`) and, for a project's own window, from the helper.
+  (`~/Library/Logs/Claude/main.log`) and, for Projects and cloud sessions, from the helper, which reports the page
+  Claude shows. Opening a Project counts for all its tasks.
 - **Tap to open**: Claude Code sessions open in their terminal or the app. A Project opens its own window if it has one
   (the helper picks it from the app's Window menu), else its chat in the main window.
 
@@ -91,8 +97,8 @@ A small Swift menu bar app (`src/desk_deck/helper/main.swift`, built locally wit
   network, the button editor, and what Desk Deck can see from Claude.
 - **Report an Issue…** copies diagnostics (versions and which Claude sources work; no session titles, addresses or
   phone names) and opens this repo's issue form.
-- Brings a Claude Project's own window forward when you tap it on the phone, and reports which Project window is on
-  screen. Both need **Accessibility** access: System Settings > Privacy & Security > Accessibility > Desk Deck Helper.
+- Brings a Claude Project's own window forward when you tap it on the phone, and, while Claude is in front, reports
+  which page Claude shows (its address holds the Project's or session's id; nothing else is read). Both need **Accessibility** access: System Settings > Privacy & Security > Accessibility > Desk Deck Helper.
 
 ### Helper permissions
 

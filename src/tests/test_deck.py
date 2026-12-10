@@ -427,14 +427,15 @@ def _app_focus(tmp, sid, at):
 
 
 def _app_rec(tmp, sid, turn=False, title="Local session (from a project)", cwd="/Users/x/Projects/Recipe Box",
-             archived=False, active=None, focused=None):
+             archived=False, active=None, focused=None, edge=None):
     import time
     d = tmp / "app-sessions" / "org" / "acct"
     d.mkdir(parents=True, exist_ok=True)
     now = int(time.time() * 1000)
     (d / f"local_{sid}.json").write_text(json.dumps({
         "sessionId": f"local_{sid}", "cliSessionId": sid, "title": title, "cwd": cwd, "isArchived": archived,
-        "turnOpenAt": now if turn else None, "lastActivityAt": active or now, "lastFocusedAt": focused}))
+        "turnOpenAt": now if turn else None, "lastActivityAt": active or now, "lastFocusedAt": focused,
+        "lastTurnEdgeAt": edge}))
 
 
 def test_project_chat_without_a_process_shows_and_finishes(env):
@@ -610,20 +611,16 @@ def test_cloud_project_sessions_show_with_app_status(env):
     st.sessions._scanned = 0
     st.sessions._cloud_at = 0
     s = phone.get("/api/state", headers=h).json()
-    got = {x["title"]: (x["state"], x["where"], x["project"], x["message"]) for x in s["sessions"]}
-    assert got == {
-        "Answer Sam": ("waiting", "cloud", "Recipe Box", "Reply to Sam"),
-        "Recipe Box": ("unread", "cloud", "project", "Video done"),
-        "Render ads": ("working", "cloud", "Recipe Box", "Did the thing"),
-    }
-    assert s["mood"] == "waiting"
+    got = [(x["id"], x["title"], x["state"], x["where"], x["project"], x["message"]) for x in s["sessions"]]
+    assert got == [("session_01Coord000", "Recipe Box", "waiting", "cloud", "project", "Answer Sam: Reply to Sam")]
+    assert s["mood"] == "waiting"                            # one row per Project: its most urgent chat
     assert all(x["alert"] == 0 for x in s["sessions"])          # what happened before Desk Deck looked: no chime
     assert st.sessions.open("session_01Coord000")
     assert calls[-1] == ("window", "Claude", "Recipe Box", "claude://code/project/chan_01ABCDEF")
     st.sessions._scanned = 0
     st.sessions._cloud_at = 0
-    after = {x["title"]: x["state"] for x in phone.get("/api/state", headers=h).json()["sessions"]}
-    assert after["Recipe Box"] == "idle"                    # opened: stays read though the cache still says unread
+    after = [(x["title"], x["state"], x["prompt"]) for x in phone.get("/api/state", headers=h).json()["sessions"]]
+    assert after == [("Recipe Box", "working", "Render ads")]   # opened: read, though the cache still says unread
 
 
 def test_cloud_session_finishing_chimes_and_dismiss_sticks(env):
@@ -707,11 +704,11 @@ def test_viewing_a_project_window_clears_its_cloud_chat(env):
         _cloud("session_01Gar00000", 'Project coordinator ("Garden Planner")', bucket="blocked", needs="Pick a floor"),
         _cloud("session_01Thr00000", "Weekly pacing", unread=True)]})
     st.sessions.scan(root)
-    assert {x["title"]: x["state"] for x in st.sessions.public()} == {"Garden Planner": "waiting", "Weekly pacing": "unread"}
+    assert [(x["title"], x["state"]) for x in st.sessions.public()] == [("Garden Planner", "waiting")]
     local.post("/admin/api/viewing", json={"window": "Garden Planner", "title": ""})
     st.sessions._cloud_at = 0
     st.sessions.scan(root)
-    assert {x["title"]: x["state"] for x in st.sessions.public()} == {"Garden Planner": "idle", "Weekly pacing": "unread"}
+    assert [(x["title"], x["state"]) for x in st.sessions.public()] == [("Garden Planner", "idle")]
 
 
 def test_project_finish_we_watched_stays_unread_though_app_clears_its_flag(env):
@@ -840,3 +837,99 @@ def test_health_reports_what_desk_deck_can_see(env):
     assert h["Seen in the Claude app"] == "ok"
     s = local.get("/admin/api/status").json()
     assert s["version"] and "macos" in s
+
+
+def test_project_page_address_marks_the_whole_project_read(env):
+    import os, time
+    st, _, local, _, tmp = env
+    root = tmp / "claude" / "sessions"
+    root.mkdir(parents=True, exist_ok=True)
+    coord = 'Project coordinator ("Bake Sale")'
+    f = tmp / "app-cache" / "1" / "08" / "bs"
+    _blob(tmp, "bs", {"conversationUuid": "project:chan_01BAKESALE", "s": [
+        _cloud("session_01Bake00000", coord, unread=True), _cloud("session_01Flyer0000", "Make a flyer", unread=True)]})
+    st.sessions.scan(root)
+    assert [(x["id"], x["state"]) for x in st.sessions.public()] == [("session_01Bake00000", "unread")]
+    local.post("/admin/api/viewing", json={"window": "Claude", "url": "https://claude.ai/project/chan_01BAKESALE"})
+    os.utime(f, (time.time() + 5, time.time() + 5))
+    st.sessions._cloud_at = 0
+    st.sessions.scan(root)
+    assert st.sessions.public()[0]["state"] == "idle"                # read, though the cache still says unread
+    # while the Project is on screen a task finishing there is not news
+    _blob(tmp, "bs", {"conversationUuid": "project:chan_01BAKESALE", "s": [
+        _cloud("session_01Bake00000", coord), _cloud("session_01Flyer0000", "Make a flyer", status="running",
+                                                     bucket="working", ago=0)]})
+    os.utime(f, (time.time() + 10, time.time() + 10))
+    st.sessions._cloud_at = 0
+    st.sessions.scan(root)
+    assert st.sessions.public()[0]["state"] == "working"
+    _blob(tmp, "bs", {"conversationUuid": "project:chan_01BAKESALE", "s": [
+        _cloud("session_01Bake00000", coord), _cloud("session_01Flyer0000", "Make a flyer", ago=0)]})
+    os.utime(f, (time.time() + 15, time.time() + 15))
+    st.sessions._cloud_at = 0
+    st.sessions.scan(root)
+    assert st.sessions.public()[0]["state"] == "idle"
+    # Claude went to the background: the next finish is news again
+    local.post("/admin/api/viewing", json={"window": "", "url": ""})
+    time.sleep(1.1)                                                   # past the read mark's 1 s margin
+    _blob(tmp, "bs", {"conversationUuid": "project:chan_01BAKESALE", "s": [
+        _cloud("session_01Bake00000", coord), _cloud("session_01Flyer0000", "Make a flyer", status="running",
+                                                     bucket="working", ago=0)]})
+    os.utime(f, (time.time() + 20, time.time() + 20))
+    st.sessions._cloud_at = 0
+    st.sessions.scan(root)
+    _blob(tmp, "bs", {"conversationUuid": "project:chan_01BAKESALE", "s": [
+        _cloud("session_01Bake00000", coord), _cloud("session_01Flyer0000", "Make a flyer", ago=0, summary="Flyer ready")]})
+    os.utime(f, (time.time() + 25, time.time() + 25))
+    st.sessions._cloud_at = 0
+    st.sessions.scan(root)
+    row = st.sessions.public()[0]
+    assert (row["state"], row["message"]) == ("unread", "Make a flyer: Flyer ready") and row["alert"] > 0
+
+
+def test_coordinator_page_by_session_address_counts_for_its_project(env):
+    st, _, local, _, tmp = env
+    root = tmp / "claude" / "sessions"
+    root.mkdir(parents=True, exist_ok=True)
+    _blob(tmp, "cs", {"conversationUuid": "project:chan_01CHOIRXX", "s": [
+        _cloud("session_01Choir0000", 'Project coordinator ("Choir")'),
+        _cloud("session_01Robe00000", "Order robes", bucket="blocked", needs="Pick a size")]})
+    st.sessions.scan(root)
+    assert st.sessions.public()[0]["state"] == "waiting"
+    local.post("/admin/api/viewing", json={"url": "https://claude.ai/code/local_abc"})     # a Code-tab page: not it
+    assert st.sessions.public()[0]["state"] == "waiting"
+    local.post("/admin/api/viewing", json={"url": "https://claude.ai/code/session_01Choir0000"})
+    assert st.sessions.public()[0]["state"] == "idle"
+
+
+def test_clearing_a_project_row_clears_all_its_tasks(env):
+    st, _, _, _, tmp = env
+    root = tmp / "claude" / "sessions"
+    root.mkdir(parents=True, exist_ok=True)
+    _blob(tmp, "dl", {"conversationUuid": "project:chan_01DELIVER", "s": [
+        _cloud("session_01Deli00000", 'Project coordinator ("Deliveries")', unread=True),
+        _cloud("session_01Van000000", "Book a van", unread=True)]})
+    st.sessions.scan(root)
+    assert len(st.sessions.public()) == 1
+    assert st.sessions.dismiss("session_01Deli00000")
+    st.sessions._cloud_at = 0
+    st.sessions.scan(root)
+    assert st.sessions.public() == []
+
+
+def test_session_that_finished_on_its_own_before_first_sight_is_unread(env):
+    import time
+    st, _, _, _, tmp = env
+    root = tmp / "claude" / "sessions"
+    root.mkdir(parents=True, exist_ok=True)
+    now = int(time.time() * 1000)
+    _app_rec(tmp, "old1", title="Seen earlier", edge=now - 60_000, focused=now - 30_000)      # opened since: idle
+    _app_rec(tmp, "old2", title="Weekly report", edge=now - 60_000)                           # never opened: unread
+    st.sessions.scan(root)
+    got = {x["title"]: (x["state"], x["alert"]) for x in st.sessions.public()}
+    assert got == {"Seen earlier": ("idle", 0), "Weekly report": ("unread", 0)}               # was there: no chime
+    _app_rec(tmp, "new1", title="Scheduled cleanup", edge=now)          # started and finished between two looks
+    st.sessions._scanned = 0
+    st.sessions.scan(root)
+    s = next(x for x in st.sessions.public() if x["title"] == "Scheduled cleanup")
+    assert s["state"] == "unread" and s["alert"] > 0

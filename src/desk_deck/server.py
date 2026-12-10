@@ -229,7 +229,7 @@ def create_app(state: State | None = None, poll: bool = True) -> FastAPI:
 
     @app.post("/admin/api/viewing")
     async def admin_viewing(request: Request):
-        """Desk Deck Helper: the Claude session on screen right now (window title, page title)."""
+        """Desk Deck Helper: the Claude session on screen right now (window title, page address)."""
         local_only(request)
         try:
             body = await request.json()
@@ -237,7 +237,8 @@ def create_app(state: State | None = None, poll: bool = True) -> FastAPI:
             body = {}
         if not isinstance(body, dict):
             body = {}
-        st.sessions.viewing(str(body.get("title") or "")[:200], str(body.get("window") or "")[:200])
+        st.sessions.viewing(str(body.get("title") or "")[:200], str(body.get("window") or "")[:200],
+                            str(body.get("url") or "")[:500])
         return {"ok": True}
 
     @app.post("/admin/api/code")
