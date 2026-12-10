@@ -2,7 +2,14 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   // The Home Screen app can report a stale, shorter height after rotating; size the deck from the real one.
-  const fitHeight = () => document.documentElement.style.setProperty("--app-h", `${window.innerHeight}px`);
+  const fitHeight = () => {
+    const html = document.documentElement;
+    html.style.setProperty("--app-h", `${window.innerHeight}px`);
+    // Which side the Dynamic Island is on in landscape: 90 = turned counterclockwise (top of the phone on the left).
+    const turn = typeof window.orientation === "number" ? window.orientation : null;
+    html.classList.toggle("island-left", turn === 90);
+    html.classList.toggle("island-right", turn === -90);
+  };
   fitHeight();
   addEventListener("resize", fitHeight);
   addEventListener("orientationchange", () => setTimeout(fitHeight, 300));

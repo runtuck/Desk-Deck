@@ -28,6 +28,12 @@ button.primary { background: var(--accent); border-color: transparent; color: #f
   padding: max(14px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
   grid-template-areas: "top top" "apps side"; }
+/* landscape on a phone: iOS reserves the camera's margin on both sides, but the Dynamic Island is on one side
+   only (app.js says which). Keep that side's margin; the other side only needs to clear the rounded corners. */
+@media (orientation: landscape) {
+  html.island-left #deck { padding-right: max(22px, env(safe-area-inset-right) - 37px); }
+  html.island-right #deck { padding-left: max(22px, env(safe-area-inset-left) - 37px); }
+}
 @media (orientation: portrait) {
   #deck { grid-template-columns: 1fr; grid-template-rows: auto auto auto; grid-template-areas: "top" "apps" "side";
     height: auto; min-height: 100%; }
