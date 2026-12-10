@@ -31,6 +31,11 @@ button.primary { background: var(--accent); border-color: transparent; color: #f
 /* landscape on a phone: iOS reserves the camera's margin on both sides, but the Dynamic Island is on one side
    only (app.js says which). Keep that side's margin; the other side only needs to clear the rounded corners. */
 @media (orientation: landscape) {
+  /* the sidebar uses the grid's three rows and gap: Claude Code over the top two, the timer on the bottom one,
+     so every edge on the right lines up with a row of tiles on the left */
+  #deck .side { display: grid; grid-template-rows: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  #deck .claude { grid-row: span 2; min-height: 0; }
+  #deck .pomo { min-height: 0; }
   html.island-left #deck { padding-right: max(22px, env(safe-area-inset-right) - 37px); }
   html.island-right #deck { padding-left: max(22px, env(safe-area-inset-left) - 37px); }
 }
@@ -146,12 +151,12 @@ button.primary { background: var(--accent); border-color: transparent; color: #f
   #deck { gap: 10px; }
   #time { font-size: 30px; }
   #date { font-size: 14px; }
-  .apps { gap: 8px; }
+  .apps { gap: 10px; }
   .tile { gap: 4px; padding: 6px; border-radius: 14px; }
   .tile img, .tile .glyph { width: 46px; height: 46px; border-radius: 11px; }
   .tile .label { font-size: 13px; }
   .badge { top: 4px; right: 4px; min-width: 20px; height: 20px; font-size: 11px; }
-  .side { gap: 10px; }
+  #deck .side { gap: 10px; }
   .card { padding: 10px; border-radius: 14px; }
   .card h2 { margin-bottom: 6px; font-size: 13px; }
   .claude { min-height: 0; }
