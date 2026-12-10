@@ -1,0 +1,32 @@
+[project]
+name = "desk-deck"
+version = "1.0.0"
+description = "Turn an iPhone into a desk panel for your Mac: app buttons with unread badges, Claude Code and Claude app session alerts, and a Pomodoro timer."
+requires-python = ">=3.11"
+readme = "README.md"
+license = "MIT"
+dependencies = [
+  "fastapi>=0.110",
+  "uvicorn>=0.29",
+]
+
+[project.urls]
+Homepage = "https://github.com/runtuck/Desk-Deck"
+Issues = "https://github.com/runtuck/Desk-Deck/issues"
+
+[dependency-groups]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[project.scripts]
+desk-deck = "desk_deck.cli:main"
+
+[build-system]
+requires = ["hatchling>=1.21"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/desk_deck"]
+
+[tool.pytest.ini_options]
+testpaths = ["src/tests"]
+pythonpath = ["src"]

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Desk Deck">
+<meta name="theme-color" content="#0b0d12">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/icon-180.png">
+<link rel="stylesheet" href="/static/app.css">
+<title>Desk Deck</title>
+</head>
+<body>
+<main id="deck" hidden>
+  <header class="top">
+    <div class="clock"><span id="time">--:--</span><span id="date"></span></div>
+    <div class="conn" id="conn" title="Connection to the Mac"><i></i><span>Mac</span></div>
+  </header>
+
+  <section class="apps" id="apps" aria-label="Apps and macros"></section>
+
+  <aside class="side">
+    <section class="card claude" aria-label="Claude Code sessions">
+      <div class="cc-head">
+        <div class="mascot big idle" id="mascot" aria-hidden="true"></div>
+        <div>
+          <h2>Claude Code <span class="count" id="ccCount"></span></h2>
+          <div class="mood" id="mood">All quiet</div>
+        </div>
+      </div>
+      <div id="sessions" class="sessions"><p class="empty">No open Claude Code sessions.</p></div>
+    </section>
+
+    <section class="card pomo" aria-label="Pomodoro timer">
+      <div class="pomo-modes" role="tablist">
+        <button data-mode="focus" class="on">Focus</button>
+        <button data-mode="short">Break</button>
+        <button data-mode="long">Long break</button>
+      </div>
+      <div class="pomo-body">
+        <svg class="ring" viewBox="0 0 120 120" aria-hidden="true">
+          <circle cx="60" cy="60" r="52" class="track"/>
+          <circle cx="60" cy="60" r="52" class="fill" id="ring"/>
+        </svg>
+        <div class="pomo-time" id="pomoTime">25:00</div>
+      </div>
+      <div class="pomo-ctrl">
+        <button id="pomoStart" class="primary">Start</button>
+        <button id="pomoReset">Reset</button>
+        <span class="pomo-done" id="pomoDone"></span>
+      </div>
+    </section>
+  </aside>
+</main>
+
+<div id="pair" class="pair" hidden>
+  <div class="pair-box">
+    <h1>Desk Deck</h1>
+    <p id="pairMsg">On your Mac, click the phone icon in the menu bar, open <b>Settings</b> and press <b>New pairing code</b>. Scan the QR code, or enter the 6 digits here.</p>
+    <form id="pairForm" autocomplete="off">
+      <input id="pairCode" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" aria-label="Pairing code" required>
+      <button class="primary" type="submit">Pair</button>
+    </form>
+    <p class="err" id="pairErr" role="alert"></p>
+    <p class="hint">Tip: add this page to your Home Screen first (Share, then Add to Home Screen), then pair inside the Home Screen app.</p>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

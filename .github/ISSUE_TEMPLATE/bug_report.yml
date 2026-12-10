@@ -1,0 +1,31 @@
+name: Bug report
+description: Something in Desk Deck isn't working
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: >
+        In Desk Deck Helper > Settings, press "Report an Issue…". It copies these details to the clipboard
+        (versions and what Desk Deck can see, nothing personal). Paste them here.
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: phone
+    attributes:
+      label: Phone
+      options: [iPhone, iPad, Android, Other]
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else?
+      description: Screenshots help. Please hide session titles or anything private.
