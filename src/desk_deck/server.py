@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__, claude, mac
+from .updates import Updates
 from .config import Config, Devices, home
 
 WEB = Path(__file__).parent / "web"
@@ -31,6 +32,7 @@ class State:
         self.cfg = Config()
         self.devices = Devices()
         self.sessions = claude.Sessions(home() / "seen.json")
+        self.updates = Updates()
         self.badges: dict[str, str | None] = {}
         self.started = time.time()
         self.router = mac.gateway_mac()
@@ -76,6 +78,7 @@ def create_app(state: State | None = None, poll: bool = True) -> FastAPI:
             while True:
                 try:
                     st.poll_badges()
+                    st.updates.maybe_check()                       # at most once a day, when switched on
                     if time.time() - last_net > NETWORK_EVERY:
                         st.poll_network()
                         last_net = time.time()
@@ -225,7 +228,8 @@ def create_app(state: State | None = None, poll: bool = True) -> FastAPI:
                 "at_home": st.at_home(), "home_set": bool(st.cfg.home_router), "router": st.router,
                 "devices": st.devices.public(), "problems": st.cfg.problems, "buttons": len(st.cfg.buttons),
                 "config_path": str(st.cfg.path), "hooks": claude.hooks_installed(), "sessions": len(st.sessions.items),
-                "health": st.sessions.health(), "version": __version__, "macos": platform.mac_ver()[0]}
+                "health": st.sessions.health(), "version": __version__, "macos": platform.mac_ver()[0],
+                "update": st.updates.status()}
 
     @app.post("/admin/api/viewing")
     async def admin_viewing(request: Request):
@@ -282,6 +286,37 @@ def create_app(state: State | None = None, poll: bool = True) -> FastAPI:
     def admin_open_config(request: Request):
         local_only(request)
         mac.open_app_file(st.cfg.path)
+        return {"ok": True}
+
+    # ---------- updates (Desk Deck Helper > Settings and its menu) ----------
+    @app.get("/admin/api/update")
+    def admin_update(request: Request):
+        local_only(request)
+        return st.updates.status()
+
+    @app.post("/admin/api/update/check")
+    def admin_update_check(request: Request):
+        local_only(request)
+        return st.updates.check()
+
+    @app.put("/admin/api/update/auto")
+    async def admin_update_auto(request: Request):
+        local_only(request)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict) or not isinstance(body.get("auto"), bool):
+            raise HTTPException(400, "auto must be true or false")
+        return st.updates.set_auto(body["auto"])
+
+    @app.post("/admin/api/update/install")
+    def admin_update_install(request: Request):
+        """Starts `desk-deck update` in its own process. Desk Deck restarts when it is done."""
+        local_only(request)
+        why = st.updates.install()
+        if why:
+            raise HTTPException(409, why)
         return {"ok": True}
 
     @app.delete("/admin/api/devices/{device_id}")

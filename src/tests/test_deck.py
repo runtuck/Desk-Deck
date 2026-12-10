@@ -933,3 +933,143 @@ def test_session_that_finished_on_its_own_before_first_sight_is_unread(env):
     st.sessions.scan(root)
     s = next(x for x in st.sessions.public() if x["title"] == "Scheduled cleanup")
     assert s["state"] == "unread" and s["alert"] > 0
+
+
+# ---------- updates ----------
+
+def test_version_compare():
+    from desk_deck.updates import newer, version_tuple
+    assert version_tuple("v1.2.3") == (1, 2, 3) and version_tuple("nope") == ()
+    assert newer("1.0.2", "1.0.1") and newer("v1.1", "1.0.9") and newer("2.0.0", "1.9.9")
+    assert not newer("1.0.1", "1.0.1") and not newer("1.0", "1.0.0") and not newer("", "1.0.0")
+
+
+def test_update_check_and_auto_setting(env):
+    import time
+    from desk_deck import __version__
+    st, _, local, _, _ = env
+    u = st.updates
+    u.slug = "someone/desk-deck"
+    answers = [{"version": "99.0.0", "url": "https://github.com/someone/desk-deck/releases/tag/v99.0.0"}]
+
+    def fake(slug):
+        if not answers:
+            raise OSError("offline")
+        return answers.pop(0)
+    u.fetch = fake
+    s = local.get("/admin/api/update").json()
+    assert (s["current"], s["available"], s["auto"]) == (__version__, False, True)
+    s = local.post("/admin/api/update/check").json()
+    assert s["available"] and s["latest"] == "99.0.0" and s["url"].endswith("v99.0.0") and s["error"] == ""
+    s = local.post("/admin/api/update/check").json()                          # offline: keeps the last answer
+    assert s["available"] and s["error"] == "Couldn't reach GitHub."
+    assert local.get("/admin/api/status").json()["update"]["latest"] == "99.0.0"
+    # daily check: only when switched on and a day has passed
+    assert not u.maybe_check()
+    u.data["checked"] = time.time() - 2 * 86400
+    assert local.put("/admin/api/update/auto", json={"auto": False}).json()["auto"] is False
+    assert not u.maybe_check()
+    assert local.put("/admin/api/update/auto", json={"auto": "yes"}).status_code == 400
+    local.put("/admin/api/update/auto", json={"auto": True})
+    answers.append({"version": "0.0.1", "url": ""})
+    assert u.maybe_check()
+    for _ in range(100):
+        if not u._checking:
+            break
+        time.sleep(0.01)
+    assert u.status()["available"] is False
+    from desk_deck.updates import Updates
+    assert Updates(u.path).data["auto"] is True                              # the setting is kept across restarts
+
+
+def _git(cwd, *args):
+    import subprocess
+    subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                   check=True, capture_output=True)
+
+
+def test_update_only_runs_on_a_clean_checkout_that_follows_github(env, monkeypatch, tmp_path):
+    from desk_deck import updates
+    st, _, local, _, _ = env
+    u = st.updates
+    u.data["latest"] = "99.0.0"
+    started = []
+    monkeypatch.setattr(updates, "_spawn", lambda args, **kw: started.append(args) or type(
+        "P", (), {"poll": lambda self: None})())
+    plain = tmp_path / "download"
+    plain.mkdir()
+    monkeypatch.setattr(updates, "REPO", plain)
+    r = local.post("/admin/api/update/install")
+    assert r.status_code == 409 and "isn't a git checkout" in r.json()["error"]
+    origin, repo = tmp_path / "origin.git", tmp_path / "repo"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    _git(tmp_path, "clone", "-q", str(origin), str(repo))
+    (repo / "a.txt").write_text("1")
+    _git(repo, "add", "a.txt")
+    _git(repo, "commit", "-qm", "one")
+    _git(repo, "push", "-q", "origin", "HEAD:main")
+    _git(repo, "checkout", "-qb", "mine")
+    monkeypatch.setattr(updates, "REPO", repo)
+    u._block = ("", 0.0)
+    assert "doesn't follow GitHub" in local.post("/admin/api/update/install").json()["error"]
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "branch", "-q", "--set-upstream-to=origin/main")
+    u.slug = "someone/desk-deck"
+    assert "doesn't come from github.com/someone/desk-deck" in local.post("/admin/api/update/install").json()["error"]
+    _git(repo, "remote", "set-url", "origin", "https://github.com/someone/desk-deck.git")   # never fetched here
+    (repo / "a.txt").write_text("2")
+    assert "local changes" in local.post("/admin/api/update/install").json()["error"]
+    _git(repo, "checkout", "-q", "--", "a.txt")
+    assert local.post("/admin/api/update/install").json() == {"ok": True}
+    assert started and started[0][-4:] == ["update", "--from-app", "--to", "99.0.0"]
+    assert local.get("/admin/api/update").json()["running"] is True
+    assert "already running" in local.post("/admin/api/update/install").json()["error"]
+    u.data["latest"] = "0.0.1"
+    u._proc = None
+    assert "up to date" in local.post("/admin/api/update/install").json()["error"]
+
+
+def test_update_result_shows_in_settings(env):
+    from desk_deck.updates import write_result
+    st, _, local, _, _ = env
+    assert local.get("/admin/api/update").json()["result"] is None
+    write_result(True, "Updated to 1.2.0.", "1.2.0")
+    r = local.get("/admin/api/update").json()["result"]
+    assert (r["ok"], r["message"], r["version"]) == (True, "Updated to 1.2.0.", "1.2.0")
+
+
+def test_update_command_moves_to_the_tag_and_finishes_after_a_failure(env, monkeypatch, tmp_path):
+    import sys
+    import pytest
+    from desk_deck import cli, helper, updates
+    from desk_deck.config import home
+    origin, repo = tmp_path / "origin.git", tmp_path / "repo"
+    _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    _git(tmp_path, "clone", "-q", str(origin), str(repo))
+    init = repo / "src" / "desk_deck" / "__init__.py"
+    init.parent.mkdir(parents=True)
+    for v in ("1.0.0", "2.0.0"):
+        init.write_text(f'__version__ = "{v}"\n')
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", v)
+        _git(repo, "tag", "-a", f"v{v}", "-m", v)
+    _git(repo, "push", "-q", "--tags", "origin", "HEAD:main")
+    _git(repo, "reset", "-q", "--hard", "v1.0.0")                       # this copy is still on 1.0.0
+    _git(repo, "branch", "-q", "--set-upstream-to=origin/main")
+    monkeypatch.setattr(updates, "REPO", repo)
+    monkeypatch.setattr(updates, "repo_slug", lambda: "")
+    monkeypatch.setattr(helper, "APP", tmp_path / "no-helper.app")
+    monkeypatch.setattr(cli, "PLIST", tmp_path / "no-login-item.plist")
+    monkeypatch.setattr(sys, "argv", ["desk-deck", "update", "--from-app", "--to", "2.0.0"])
+    result = lambda: json.loads((home() / "update-result.json").read_text())
+    monkeypatch.setattr(updates, "find_uv", lambda: "/usr/bin/false")      # installing dependencies fails
+    with pytest.raises(SystemExit):
+        cli.update()
+    assert result()["ok"] is False and "Update again to finish" in result()["message"]
+    assert updates.checkout_version() == "2.0.0" and (home() / "update-pending").exists()
+    monkeypatch.setattr(updates, "find_uv", lambda: "/usr/bin/true")
+    cli.update()                                                          # the retry finishes the job
+    assert (result()["ok"], result()["message"]) == (True, "Updated to 2.0.0.")
+    assert not (home() / "update-pending").exists()
+    cli.update()
+    assert result()["message"] == "Already up to date."

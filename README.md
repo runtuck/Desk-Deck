@@ -41,7 +41,7 @@ No QR scanner handy? Open the address shown in Settings on the phone and type th
 | Command (`.venv/bin/python -m desk_deck ...`) | What it does |
 |---|---|
 | `install` | Add the Claude Code hooks, start at login, start now. Remembers the current Wi-Fi as home |
-| `update` | Get the latest version (`git pull`), restart Desk Deck and rebuild the helper |
+| `update` | Get the latest version (`git pull`), rebuild the helper and restart Desk Deck (also a button in Settings, see [Updates](#updates)) |
 | `status` | Running? Hooks on? Config problems? |
 | `on` / `off` | Start, or stop and keep it off across restarts. Phones stay paired |
 | `run` | Run in this terminal instead of as a login item |
@@ -100,6 +100,18 @@ A small Swift menu bar app (`src/desk_deck/helper/main.swift`, built locally wit
 - Brings a Claude Project's own window forward when you tap it on the phone, and, while Claude is in front, reports
   which page Claude shows (its address holds the Project's or session's id; nothing else is read). Both need **Accessibility** access: System Settings > Privacy & Security > Accessibility > Desk Deck Helper.
 
+### Updates
+
+**Settings > Updates** shows your version and whether a newer release is out. Desk Deck checks GitHub once a day
+(switch **Check for updates automatically** off to stop that) or when you press **Check Now** (also **Check for
+Updates…** in the menu bar menu, which shows **Update Available** when there is one). A check is one request to
+GitHub's public releases page for this repo; nothing about you or your Mac is sent beyond the request itself.
+
+**Update to…** runs `desk-deck update` in the background: it pulls the new version, installs its dependencies,
+rebuilds the helper and restarts Desk Deck (about a minute). It only runs on a clean copy cloned from GitHub; if your
+copy has local changes or is on another branch, Settings says so and leaves it alone. Without a signing certificate
+(see below) macOS asks you to switch the helper on again under Accessibility after an update.
+
 ### Helper permissions
 
 macOS ties the Accessibility permission to the app's signature. Without a certificate the helper is signed ad hoc,
@@ -128,7 +140,8 @@ stays, please use **Report an Issue…**.
 ## Files
 
 - `~/Library/Application Support/DeskDeck/`: `config.json`, `state.json` (paired phones, token hashes), `seen.json`
-  (Claude sessions you have read), icon cache, log.
+  (Claude sessions you have read), `updates.json` (update check setting and last answer), `update-result.json` and
+  `update.log` (the last update), icon cache, log.
 - `~/Library/LaunchAgents/com.deskdeck.agent.plist`: the login item.
 - `~/Applications/Desk Deck Helper.app`.
 

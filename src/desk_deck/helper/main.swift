@@ -113,6 +113,28 @@ struct Status: Decodable {
     let health: [Health]?
     let version: String?
     let macos: String?
+    let update: UpdateInfo?
+}
+
+struct UpdateResult: Decodable, Equatable {
+    let ok: Bool
+    let message: String
+    let at: Double?
+}
+
+/// Desk Deck's update state (see updates.py).
+struct UpdateInfo: Decodable, Equatable {
+    let current: String
+    let latest: String
+    let available: Bool
+    let url: String
+    let checked: Double
+    let auto: Bool
+    let error: String
+    let checking: Bool
+    let running: Bool
+    let blocked: String
+    let result: UpdateResult?
 }
 
 struct Health: Decodable, Hashable {
@@ -231,6 +253,12 @@ func qrImage(_ text: String) -> NSImage? {
     return img
 }
 
+extension NSFont {
+    func withTraits(_ traits: NSFontDescriptor.SymbolicTraits) -> NSFont {
+        NSFont(descriptor: fontDescriptor.withSymbolicTraits(traits), size: pointSize) ?? self
+    }
+}
+
 func ago(_ t: Double?) -> String {
     guard let t = t, t > 0 else { return "never" }
     let s = Date().timeIntervalSince1970 - t
@@ -288,6 +316,27 @@ final class Model: ObservableObject {
     }
 
     func newCode() { call("POST", "/code") { _ in self.refresh() } }
+
+    // ----- updates -----
+    @Published var updateNote = ""
+    @Published var checkingNow = false
+    func checkForUpdates() {
+        checkingNow = true
+        updateNote = ""
+        send("POST", "/update/check") { _, err in
+            self.checkingNow = false
+            if let err = err { self.updateNote = err }
+            self.refresh()
+        }
+    }
+    func setAutoUpdate(_ on: Bool) { send("PUT", "/update/auto", json: ["auto": on]) { _, _ in self.refresh() } }
+    func installUpdate() {
+        updateNote = ""
+        send("POST", "/update/install") { _, err in
+            self.updateNote = err ?? ""          // while it runs, the Updates section shows its own progress
+            self.refresh()
+        }
+    }
     func setHome() {
         call("POST", "/home") { data in
             self.note = data == nil ? "No network found right now." : "This network is now home."
@@ -546,6 +595,57 @@ struct SetupChecklist: View {
     }
 }
 
+
+/// Version, update check (automatic or Check Now) and one-click update.
+struct UpdatesSection: View {
+    @ObservedObject var m: Model
+    let u: UpdateInfo
+    @State private var confirming = false
+
+    var body: some View {
+        Section(title: "Updates") {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Desk Deck \(u.current)")
+                    Text(line).font(.caption).foregroundStyle(u.available ? Color.accentColor : .secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                if m.checkingNow || u.checking { ProgressView().controlSize(.small) }
+                Button("Check Now") { m.checkForUpdates() }.disabled(m.checkingNow || u.checking || u.running)
+            }
+            if u.available {
+                HStack {
+                    Button("Update to \(u.latest)…") { confirming = true }.disabled(u.running || !u.blocked.isEmpty)
+                    if let url = URL(string: u.url), !u.url.isEmpty { Link("What's new", destination: url).font(.caption) }
+                    if u.running { ProgressView().controlSize(.small); Text("Updating… Desk Deck restarts when it's done.").font(.caption) }
+                }
+                if !u.blocked.isEmpty { Text(u.blocked).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+            }
+            if let r = u.result, Date().timeIntervalSince1970 - (r.at ?? 0) < 86400 {
+                Text(r.message).font(.caption).foregroundStyle(r.ok ? Color.secondary : Color.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !m.updateNote.isEmpty { Text(m.updateNote).font(.caption).foregroundStyle(.secondary) }
+            Toggle("Check for updates automatically (once a day)", isOn: Binding(get: { u.auto }, set: { m.setAutoUpdate($0) }))
+            Text("Asks GitHub for the latest release. Nothing about you or this Mac is sent.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .confirmationDialog("Update Desk Deck to \(u.latest)?", isPresented: $confirming) {
+            Button("Update") { m.installUpdate() }
+        } message: {
+            Text("Desk Deck downloads the new version, rebuilds this helper and restarts. It takes about a minute. If macOS asks, switch Desk Deck Helper on again under Accessibility.")
+        }
+    }
+
+    var line: String {
+        if u.available { return "Version \(u.latest) is available." }
+        if !u.error.isEmpty { return u.error }
+        if u.checked <= 0 { return u.auto ? "Not checked yet." : "Automatic checks are off." }
+        return "Up to date (checked \(ago(u.checked)))."
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var m: Model
     @State private var removing: Device?
@@ -627,6 +727,7 @@ struct SettingsView: View {
                                 .font(.caption).foregroundStyle(.orange)
                         }
                     }
+                    if let u = s.update { UpdatesSection(m: m, u: u) }
                 } else {
                     Text("Waiting for Desk Deck…").foregroundStyle(.secondary)
                 }
@@ -736,17 +837,23 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let login = NSMenuItem(title: "Open Helper at Login", action: #selector(flipLogin), keyEquivalent: "")
     let access = NSMenuItem(title: "Allow Opening Project Windows…", action: #selector(askAccess), keyEquivalent: "")
     let settings = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
+    let updateItem = NSMenuItem(title: "", action: #selector(showSettings), keyEquivalent: "")
+    let checkItem = NSMenuItem(title: "Check for Updates…", action: #selector(checkUpdates), keyEquivalent: "")
+    var updateTimer: Timer?
     let model = Model()
     let watcher = Watcher()
     var window: NSWindow?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         state.isEnabled = false
-        for i in [toggle, login, access, settings] { i.target = self }
+        for i in [toggle, login, access, settings, updateItem, checkItem] { i.target = self }
+        updateItem.isHidden = true
         menu.addItem(state)
         menu.addItem(toggle)
+        menu.addItem(updateItem)
         menu.addItem(.separator())
         menu.addItem(settings)
+        menu.addItem(checkItem)
         menu.addItem(access)
         menu.addItem(login)
         menu.addItem(.separator())
@@ -755,10 +862,30 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.menu = menu
         refresh()
         watcher.start()
+        loadUpdate()
+        updateTimer = Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in self?.loadUpdate() }
         if args.first == "settings" { showSettings() }
     }
 
-    func menuNeedsUpdate(_ menu: NSMenu) { refresh() }
+    func menuNeedsUpdate(_ menu: NSMenu) { refresh(); loadUpdate() }
+
+    /// Shows "Update Available" in the menu when Desk Deck knows of a newer release.
+    func loadUpdate() {
+        guard isRunning() else { updateItem.isHidden = true; return }
+        call("GET", "/update") { data in
+            let u = data.flatMap { try? JSONDecoder().decode(UpdateInfo.self, from: $0) }
+            self.updateItem.isHidden = !(u?.available ?? false)
+            if let u = u, u.available {
+                self.updateItem.attributedTitle = NSAttributedString(string: "Update Available: \(u.latest)…",
+                    attributes: [.font: NSFont.menuFont(ofSize: 0).withTraits(.bold)])
+            }
+        }
+    }
+
+    @objc func checkUpdates() {
+        showSettings()
+        model.checkForUpdates()
+    }
 
     func refresh() {
         let on = isRunning()

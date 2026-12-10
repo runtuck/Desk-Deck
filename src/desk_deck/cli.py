@@ -106,33 +106,80 @@ def off() -> None:
     print("Desk Deck is off. Your phone shows it can't reach the Mac. Run `on` to start it again.")
 
 
-REPO = Path(__file__).resolve().parents[2]
-
-
 def update() -> None:
-    """Pull the latest code, refresh dependencies, restart the login item and rebuild the helper if it is installed."""
-    if not (REPO / ".git").exists():
-        print(f"{REPO} is not a git checkout: download the latest version, then run install again.")
+    """Get the new version, install its dependencies, rebuild the helper if it is installed, then restart Desk Deck.
+    From Settings (`--from-app --to X.Y.Z`) it moves to that release's tag; by hand it pulls the branch.
+    Restarting comes last: when Settings started the update, this process outlives the server it restarts.
+    A marker (update-pending) is written before the code changes and removed only when every step is done, so after a
+    failure partway the next try finishes the job instead of saying "Already up to date".
+    The outcome goes to update-result.json for Settings."""
+    from .helper import APP                                  # before the code changes under this process
+    from .updates import REPO, blocker, checkout_version, find_uv, upstream_remote, write_result
+    args = sys.argv[2:]
+    from_app = "--from-app" in args
+    target = args[args.index("--to") + 1] if "--to" in args[:-1] else ""
+    pending = home() / "update-pending"
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"}
+
+    def fail(msg: str) -> None:
+        print(msg)
+        write_result(False, msg)
         sys.exit(1)
-    before = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    r = subprocess.run(["git", "-C", str(REPO), "pull", "--ff-only"], capture_output=True, text=True)
-    if r.returncode != 0:
-        print(f"git pull did not work, nothing changed:\n{(r.stderr or r.stdout).strip()}")
-        sys.exit(1)
-    after = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    if before == after:
+
+    def run(cmd: list[str], timeout: int, what: str) -> subprocess.CompletedProcess:
+        try:
+            return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env, cwd=str(REPO))
+        except subprocess.TimeoutExpired:
+            fail(f"{what} took too long. Try the update again later.")
+        except OSError as e:
+            fail(f"{what} could not run: {e}")
+
+    def git(*a: str) -> subprocess.CompletedProcess:
+        return run(["git", "-C", str(REPO), *a], 180, "git")
+
+    why = blocker()
+    if why:
+        fail(why)
+    resume = pending.exists()
+    before = git("rev-parse", "HEAD").stdout.strip()
+    if not resume:
+        pending.write_text(before)
+    if target:
+        r = git("fetch", "--tags", upstream_remote())
+        if r.returncode != 0:
+            fail(f"Couldn't download the new version, nothing changed: {(r.stderr or r.stdout).strip()[:200]}")
+        r = git("merge", "--ff-only", f"refs/tags/v{target}")
+        if r.returncode != 0:
+            fail(f"Couldn't move to version {target}, nothing changed: {(r.stderr or r.stdout).strip()[:200]}")
+    else:
+        r = git("pull", "--ff-only")
+        if r.returncode != 0:
+            fail(f"git pull did not work, nothing changed: {(r.stderr or r.stdout).strip()[:200]}")
+    after = git("rev-parse", "HEAD").stdout.strip()
+    version = checkout_version()
+    if before == after and not resume:
+        pending.unlink(missing_ok=True)
         print("Already up to date.")
+        write_result(True, "Already up to date.", version)
         return
-    subprocess.run(["uv", "sync", "--python", "3.12", "--project", str(REPO)], check=False)
+    uv = find_uv()
+    if not uv:
+        fail("The new code is in place but uv wasn't found. Install uv, then update again.")
+    if run([uv, "sync", "--python", "3.12", "--project", str(REPO)], 900, "Installing dependencies").returncode != 0:
+        fail("The new code is in place but installing its dependencies failed. Update again to finish.")
+    if APP.exists():
+        # built by a fresh Python, so it uses the new helper code, not the modules this process loaded
+        b = run([sys.executable, "-c", "from desk_deck.helper import build; build()"], 900, "Rebuilding Desk Deck Helper")
+        if b.returncode != 0:
+            fail("Updated, but rebuilding Desk Deck Helper failed. Update again to finish, or run `desk-deck helper`.")
+        subprocess.run(["open", "-g", str(APP)] + (["--args", "settings"] if from_app else []))
+        print("Desk Deck Helper rebuilt.")
+    pending.unlink(missing_ok=True)
+    write_result(True, f"Updated to {version or after[:7]}.", version)
+    print(f"Updated to {version or after[:7]}.")
     if PLIST.exists():
         _launchctl("kickstart", "-k", f"gui/{os.getuid()}/{LABEL}")
         print("Desk Deck restarted.")
-    from .helper import APP, build
-    if APP.exists():
-        build()
-        subprocess.run(["open", "-g", str(APP)])
-        print("Desk Deck Helper rebuilt.")
-    print(f"Updated to {after[:7]}.")
 
 
 def uninstall() -> None:
