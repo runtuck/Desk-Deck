@@ -646,6 +646,28 @@ def test_cloud_session_finishing_chimes_and_dismiss_sticks(env):
     assert st.sessions.public() == []                            # cleared stays cleared
 
 
+def test_project_finish_saved_after_you_opened_it_stays_read(env):
+    import os, time
+    st, _, _, _, tmp = env
+    root = tmp / "claude" / "sessions"
+    root.mkdir(parents=True, exist_ok=True)
+    _blob(tmp, "lt", {"conversationUuid": "project:chan_01LATESAVE", "s": [
+        _cloud("session_01Late00000", 'Project coordinator ("Late Save")', status="running", bucket="working", ago=600)]})
+    st.sessions.scan(root)
+    assert st.sessions.public()[0]["state"] == "working"
+    with st.sessions._lock:                                     # you open it on the Mac after it really finished
+        s = st.sessions.items["session_01Late00000"]
+        st.sessions._mark_read(s)
+        s["opened_at"] -= 4                                     # a few seconds before the app gets round to saving
+    _blob(tmp, "lt", {"conversationUuid": "project:chan_01LATESAVE", "s": [     # the app saves the finish only now,
+        _cloud("session_01Late00000", 'Project coordinator ("Late Save")', bucket="completed", unread=True, ago=480)]})
+    f = tmp / "app-cache" / "1" / "08" / "lt"                    # stamped with when it really finished
+    os.utime(f, (time.time() + 5, time.time() + 5))
+    st.sessions._cloud_at = 0
+    st.sessions.scan(root)
+    assert [x["state"] for x in st.sessions.public()] in ([], ["idle"])     # read, not "unread" again
+
+
 def test_cloud_session_outside_a_project_opens_by_id(env):
     st, _, _, calls, tmp = env
     root = tmp / "claude" / "sessions"

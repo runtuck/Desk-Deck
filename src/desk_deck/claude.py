@@ -375,8 +375,14 @@ class Sessions:
             was_busy = s.get("cloud_busy", False) and not fresh
             s["cloud_busy"] = (c["status"] == "running" or c["bucket"] == "working") and not \
                 (c.get("worker") == "idle" and now - c["updated"] > WORKER_GRACE)   # finished; the app never saved it
-            if was_busy and not s["cloud_busy"]:
-                s["finished_at"] = max(now, c["updated"])          # finished while we watched
+            if s["cloud_busy"]:
+                s["busy_updated"] = c["updated"]
+            elif was_busy:
+                # finished while we watched. The app can save the finish long after it happened (often only when you
+                # open the Project), so use the finish time it saved, not when we noticed: a Project you opened in the
+                # meantime stays read. Only when the record kept its running-time stamp is "now" the best guess.
+                done = c["updated"] if c["updated"] > s.get("busy_updated", 0) else now
+                s["finished_at"] = done
             seen_after = s.get("opened_at", 0)
             if s["cloud_busy"]:
                 state, msg = "working", c["summary"]
