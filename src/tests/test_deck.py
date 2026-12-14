@@ -1,5 +1,6 @@
 import json
 
+import struct
 import pytest
 from fastapi.testclient import TestClient
 
@@ -12,6 +13,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("DESK_DECK_CLAUDE_HOME", str(tmp_path / "claude"))
     monkeypatch.setenv("DESK_DECK_CLAUDE_APP_SESSIONS", str(tmp_path / "app-sessions"))
     monkeypatch.setenv("DESK_DECK_CLAUDE_APP_CACHE", str(tmp_path / "app-cache"))
+    monkeypatch.setenv("DESK_DECK_CLAUDE_APP_DB", str(tmp_path / "app-db"))
     monkeypatch.setenv("DESK_DECK_CLAUDE_POPOUTS", str(tmp_path / "popouts.json"))
     monkeypatch.setenv("DESK_DECK_CLAUDE_LOG", str(tmp_path / "claude-main.log"))
     calls = []
@@ -595,6 +597,106 @@ def test_decoder_reads_snappy_v8_blob(tmp_path):
     assert projects.decode_blob(raw) == value
     # back-references (copies) in the Snappy stream
     assert projects.snappy(bytes([9, 8]) + b"abc" + bytes([0x01 | (2 << 2), 3])) == b"abcabcabc"
+
+
+def _db_value(tmp, value):
+    """What the app stores in its database for a small value: IndexedDB's prefix, then the blob envelope."""
+    _blob(tmp, "_db", value)
+    f = tmp / "app-cache" / "1" / "08" / "_db"
+    raw = f.read_bytes()
+    f.unlink()
+    return b"\x00\x02" + raw
+
+
+def _vi(n):
+    out = bytearray()
+    while True:
+        b, n = n & 0x7F, n >> 7
+        out.append(b | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+
+def _db_log(tmp, name, values):
+    """A LevelDB log file: one write batch per value, split over 32 KB blocks the way LevelDB does it."""
+    out = bytearray()
+    for n, v in enumerate(values):
+        key = b"k%d" % n
+        batch = struct.pack("<QI", n + 1, 1) + b"\x01" + _vi(len(key)) + key + _vi(len(v)) + v
+        first = True
+        while True:
+            left = 32768 - len(out) % 32768
+            if left < 7:
+                out += bytes(left)
+                continue
+            chunk, batch = batch[:left - 7], batch[left - 7:]
+            kind = (1 if first else 4) if not batch else (2 if first else 3)
+            out += struct.pack("<IHB", 0, len(chunk), kind) + chunk
+            first = False
+            if not batch:
+                break
+    d = tmp / "app-db"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / name).write_bytes(bytes(out))
+
+
+def _db_table(tmp, name, values, deleted=()):
+    """A LevelDB table (.ldb): one uncompressed data block, its index block and the footer."""
+    def block(entries):
+        body = bytearray()
+        for k, v in entries:
+            body += _vi(0) + _vi(len(k)) + _vi(len(v)) + k + v
+        return bytes(body) + struct.pack("<II", 0, 1)
+    ents = [(b"k%d" % n + struct.pack("<Q", (n + 1) << 8 | 1), v) for n, v in enumerate(values)]
+    ents += [(b"d%d" % n + struct.pack("<Q", (n + 1) << 8 | 0), v) for n, v in enumerate(deleted)]
+    data = block(ents)
+    out = bytearray(data + bytes(5))
+    index = block([(b"\xff" * 9, _vi(0) + _vi(len(data)))])
+    io = len(out)
+    out += index + bytes(5)
+    meta = block([])
+    mo = len(out)
+    out += meta + bytes(5)
+    foot = _vi(mo) + _vi(len(meta)) + _vi(io) + _vi(len(index))
+    out += foot + bytes(40 - len(foot)) + struct.pack("<Q", 0xdb4775248b80fb57)
+    d = tmp / "app-db"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / name).write_bytes(bytes(out))
+
+
+def test_cloud_projects_kept_in_the_app_database_show_too(env):
+    """A Project with few chats is small enough that the app keeps it in its database, not a blob file. Its row
+    must show the Project, not one of its chats, and Projects only in the database must show at all."""
+    st, phone, _, calls, tmp = env
+    _blob(tmp, "p1", {"conversationUuid": "project:chan_01ABCDEF", "sessions": {"sessions": [
+        _cloud("session_01Work0000", "Render ads", status="running", bucket="working")]}})
+    _db_table(tmp, "000009.ldb", [_db_value(tmp, {"conversationUuid": "project:chan_01ABCDEF", "sessions": {
+        "sessions": [_cloud("session_01Coord000", 'Project coordinator ("Recipe Box")')]}})],
+        deleted=[_db_value(tmp, {"conversationUuid": "project:chan_01GONE00", "sessions": {
+            "sessions": [_cloud("session_01Gone0000", 'Project coordinator ("Gone")')]}})])
+    big = "x" * 70000                              # spans three 32 KB log blocks
+    _db_log(tmp, "000010.log", [_db_value(tmp, {"conversationUuid": "project:chan_01HELPDK", "sessions": {
+        "sessions": [_cloud("session_01Help0000", 'Project coordinator ("Help Desk")', unread=True, summary=big[:10]),
+                     _cloud("session_01Ask00000", "Set up access", bucket="blocked", needs="Pick a role",
+                            summary=big)]}})])
+    h = paired(st, phone)
+    st.sessions._scanned = 0
+    st.sessions._cloud_at = 0
+    got = {(x["title"], x["state"]) for x in phone.get("/api/state", headers=h).json()["sessions"]}
+    assert ("Recipe Box", "working") in got        # the chat in a blob file joins its Project from the database
+    assert ("Help Desk", "waiting") in got         # a Project only in the database
+    assert not any(t in ("Render ads", "Set up access", "Gone") for t, _ in got)
+    # the log grows: only the new part is read, and what was read before stays
+    log = tmp / "app-db" / "000010.log"
+    first = log.read_bytes()
+    _db_log(tmp, "000010.log", [b"x"] + [_db_value(tmp, {"conversationUuid": "project:chan_01NEWPRJ", "sessions": {
+        "sessions": [_cloud("session_01New00000", 'Project coordinator ("New One")', status="running",
+                            bucket="working")]}})])
+    log.write_bytes(first + bytes(32768 - len(first) % 32768) + log.read_bytes())
+    st.sessions._scanned = 0
+    st.sessions._cloud_at = 0
+    got = {(x["title"], x["state"]) for x in phone.get("/api/state", headers=h).json()["sessions"]}
+    assert ("New One", "working") in got and ("Help Desk", "waiting") in got
 
 
 def test_cloud_project_sessions_show_with_app_status(env):
