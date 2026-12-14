@@ -446,11 +446,12 @@ class Sessions:
         return sorted(rows, key=lambda s: (ORDER.get(s["state"], 9), -(s["updated"] or 0)))
 
     def _project_row(self, ch: str, members: list[dict]) -> dict:
-        """One row per Project, named after it and showing its most urgent chat: a task that needs you or finished
-        shows its own title on the second line. Opening or clearing the row covers the whole Project."""
+        """One row per Project, named after it and showing its newest news (most urgent on a tie): a task that
+        needs you or finished shows its own title on the second line. Opening or clearing the row covers the whole Project."""
         lead = next((v for v in self.items.values()
                      if v.get("from_cloud") and v.get("channel") == ch and v.get("coordinator")), None)
-        top = min(members, key=lambda v: (ORDER.get(v["state"], 9), -(v["updated"] or 0)))
+        # the newest news wins: a chat you just messaged shows working even if an older task still needs you
+        top = min(members, key=lambda v: (v["state"] == "idle", -int(v["updated"] or 0), ORDER.get(v["state"], 9)))
         row = {k: top.get(k) for k in FIELDS}
         if lead:
             row["id"], row["title"] = lead["id"], lead["title"]

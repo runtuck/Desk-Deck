@@ -933,6 +933,18 @@ def test_clearing_a_project_row_clears_all_its_tasks(env):
     assert st.sessions.public() == []
 
 
+def test_project_you_just_messaged_shows_working_over_an_old_task_that_needs_you(env):
+    st, _, _, _, tmp = env
+    root = tmp / "claude" / "sessions"
+    root.mkdir(parents=True, exist_ok=True)
+    _blob(tmp, "it", {"conversationUuid": "project:chan_01HELPDESK", "s": [
+        _cloud("session_01Help00000", 'Project coordinator ("Help Desk")', status="running", bucket="working", ago=5),
+        _cloud("session_01Ask000000", "Answer the printer question", bucket="blocked", needs="Reply", ago=5400)]})
+    st.sessions.scan(root)
+    row = st.sessions.public()[0]
+    assert (row["title"], row["state"]) == ("Help Desk", "working")
+
+
 def test_project_thread_running_on_this_mac_joins_its_project_row(env):
     st, _, _, _, tmp = env
     root = tmp / "claude" / "sessions"
