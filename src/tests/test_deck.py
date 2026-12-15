@@ -196,6 +196,33 @@ def test_transcript_tail_ignores_non_jsonl(tmp_path):
 
 
 # ---------- hook install ----------
+def test_update_adds_new_hook_events_only_where_ours_are_installed(env):
+    _, _, _, _, tmp = env
+    s = tmp / "claude" / "settings.json"
+    s.parent.mkdir(parents=True)
+    mine = {"hooks": [{"type": "command", "command": "say done"}]}
+    s.write_text(json.dumps({"hooks": {"Stop": [mine]}}))
+    assert not claude.refresh_hooks(8770)                 # never installed: an update doesn't add hooks
+    assert json.loads(s.read_text()) == {"hooks": {"Stop": [mine]}}
+    claude.install_hooks(8770)
+    data = json.loads(s.read_text())
+    del data["hooks"]["StopFailure"]                      # installed by an older Desk Deck
+    s.write_text(json.dumps(data))
+    assert not claude.hooks_installed()
+    assert claude.refresh_hooks(8770)
+    assert claude.hooks_installed() and json.loads(s.read_text())["hooks"]["Stop"][0] == mine
+    assert not claude.refresh_hooks(8770)                 # nothing missing: settings.json left alone
+
+
+def test_turn_ending_on_an_api_error_is_finished(env):
+    st, _, _, _, tmp = env
+    st.sessions.handle({"session_id": "e1", "hook_event_name": "UserPromptSubmit", "prompt": "go"})
+    assert st.sessions.public()[0]["state"] == "working"
+    st.sessions.handle({"session_id": "e1", "hook_event_name": "StopFailure", "error": "rate_limit"})
+    s = st.sessions.public()[0]
+    assert s["state"] == "unread" and s["message"] == "Stopped on an error: rate_limit"
+
+
 def test_install_and_remove_hooks_keeps_user_hooks(env):
     _, _, _, _, tmp = env
     s = tmp / "claude" / "settings.json"

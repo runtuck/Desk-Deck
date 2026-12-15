@@ -7,6 +7,7 @@ Four sources, merged by Claude Code's session id:
                                  turn open or not, last opened. Covers sessions whose process has exited between
                                  turns, such as chats started from a Project.
   hooks (POSTed to 127.0.0.1)    UserPromptSubmit -> working, Stop -> finished (+ Claude's last line),
+                                 StopFailure -> finished on an API error (Stop doesn't fire then),
                                  Notification -> needs you, SessionEnd -> gone.
   the app's claude.ai cache       Cloud sessions (Projects, claude.ai Code) as the app last saw them: see projects.py.
 The hook command is a single curl with a 2 second limit that always exits 0, so a stopped Desk Deck never slows or
@@ -26,7 +27,7 @@ from . import mac
 from .projects import CloudCache, PROJECT_TITLE, cache_root as projects_cache_root
 
 MARK = "# desk-deck"
-EVENTS = ("UserPromptSubmit", "Stop", "Notification", "SessionEnd")
+EVENTS = ("UserPromptSubmit", "Stop", "StopFailure", "Notification", "SessionEnd")
 STALE = 12 * 3600          # a hook-only session (no live file) with no news for this long is dropped
 TAIL = 96 * 1024
 SCAN_EVERY = 1.0
@@ -232,6 +233,10 @@ class Sessions:
                 self._set(s, "working", "")
             elif event == "Stop":
                 self._set(s, "unread", _clean(last_reply(payload), 220))
+            elif event == "StopFailure":                     # the turn ended on an API error: Stop never comes
+                err = payload.get("error")
+                err = err.get("message") if isinstance(err, dict) else err
+                self._set(s, "unread", _clean(f"Stopped on an error: {err}" if err else "Stopped on an error", 220))
             elif event == "Notification":
                 self._set(s, "waiting", _clean(payload.get("message") or "Needs your input", 200))
                 s["waiting_at"] = time.time()
@@ -771,6 +776,21 @@ def hooks_installed() -> bool:
         return False
     return all(any(isinstance(e, dict) and any(_is_ours(h) for h in e.get("hooks") or []) for e in hooks.get(ev) or [])
                for ev in EVENTS)
+
+
+def refresh_hooks(port: int) -> bool:
+    """After an update that listens for more events: add the missing ones, but only where our hooks are already in
+    (you ran desk-deck install). Never adds hooks you removed. True if settings.json changed."""
+    try:
+        hooks = _load().get("hooks", {})
+    except (OSError, ValueError):
+        return False
+    ours = any(any(isinstance(e, dict) and any(_is_ours(h) for h in e.get("hooks") or []) for e in hooks.get(ev) or [])
+               for ev in EVENTS)
+    if not ours or hooks_installed():
+        return False
+    install_hooks(port)
+    return True
 
 
 def install_hooks(port: int) -> Path | None:

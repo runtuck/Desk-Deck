@@ -33,6 +33,11 @@ def run() -> None:
 
     from .server import create_app
     cfg = Config()
+    try:
+        if claude.refresh_hooks(cfg.port):
+            print("Claude Code hooks updated for this version.")
+    except Exception:                        # never stop Desk Deck from starting over settings.json
+        pass
     uvicorn.run(create_app(), host="0.0.0.0", port=cfg.port, log_level="warning")
 
 
