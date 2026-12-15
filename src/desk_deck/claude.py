@@ -155,11 +155,14 @@ class Sessions:
                 pass
 
     def _on_screen(self, s: dict) -> bool:
+        """Desk Deck Helper's report of the window in front decides once it reports at all. The app's focus log only
+        changes when you pick another chat in the main window: it keeps naming that chat while you work in a Project
+        window or another app, so it is the fallback when the Helper isn't reporting."""
         f = self._focus.focused
-        if f and (s.get("host_session") == f or s["id"] == f):
+        if f and not self.page_reports and (s.get("host_session") == f or s["id"] == f):
             return True
-        return bool(s.get("channel") or s.get("from_cloud")) and bool(self._view and time.time() - self._view_at < VIEW_FOR
-                    and (s["id"] in self._view or s.get("channel") in self._view))
+        return bool(self._view and time.time() - self._view_at < VIEW_FOR
+                    and (s["id"] in self._view or s.get("channel") in self._view or s.get("host_session") in self._view))
 
     def _group(self, s: dict) -> list[dict]:
         """A Project's coordinator chat and every task it started: one row on the phone, read or cleared together."""
@@ -341,10 +344,9 @@ class Sessions:
                 if ch:
                     s["channel"], s["project_name"] = ch, name           # one row with its Project on the phone
             self._merge_cloud(cloud, now)
-            if focused:
-                for s in self.items.values():
-                    if s.get("host_session") == focused or s["id"] == focused:
-                        self._seen(s)                            # it is on screen in the Claude app right now
+            for s in self.items.values():
+                if (s.get("host_session") or s["id"] == focused) and self._on_screen(s):
+                    self._seen(s)                                # it is on screen in the Claude app right now
             for sid in [k for k, v in self.items.items() if v.get("from_file") and k not in live]:
                 del self.items[sid]                                      # the session was closed
                 self.seq += 1
@@ -498,6 +500,9 @@ class Sessions:
             m = PROJECT_ID.search(url)
             if m:
                 keys.add(m.group(0))
+            m = APP_SESSION_ID.search(url)
+            if m:
+                keys.add(m.group(0))                 # a Code-tab chat on screen in the main window
             m = CLOUD_SESSION_ID.search(url)
             if m and m.group(0) in self.items:
                 s = self.items[m.group(0)]
@@ -508,7 +513,8 @@ class Sessions:
             keys.discard("")
             self._view, self._view_at = keys, time.time()
             return sum(self._seen(s) for s in list(self.items.values())
-                       if (s.get("from_cloud") or s.get("channel")) and (s["id"] in keys or s.get("channel") in keys))
+                       if s.get("host_session") in keys or ((s.get("from_cloud") or s.get("channel"))
+                                                            and (s["id"] in keys or s.get("channel") in keys)))
 
     def dismiss(self, sid: str) -> bool:
         """Clear a session from the phone: finished ones count as read; it comes back when something new happens."""

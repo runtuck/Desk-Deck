@@ -879,6 +879,29 @@ def test_reply_finishing_on_screen_is_not_unread(env):
     assert st.sessions.public()[0]["state"] == "unread"
 
 
+def test_chat_left_selected_in_main_window_is_news_while_you_work_in_another_window(env):
+    """The app's focus log keeps naming the chat picked in the main window while you work in a Project window or
+    another app. Once Desk Deck Helper reports the window in front, that report decides what is on screen."""
+    st, _, local, _, tmp = env
+    _focus(tmp, "local_host1")                                        # picked in the main window earlier
+    local.post("/admin/api/viewing", json={"window": "Claude", "url": "https://claude.ai/epitaxy/local_host1"})
+    st.sessions.handle({"session_id": "q1", "hook_event_name": "UserPromptSubmit", "prompt": "ok"},
+                       entry="claude-desktop", host_session="local_host1")
+    st.sessions.handle({"session_id": "q1", "hook_event_name": "Stop"}, entry="claude-desktop", host_session="local_host1")
+    assert st.sessions.public()[0]["state"] == "idle"                 # on screen in the main window: read
+    local.post("/admin/api/viewing", json={"window": "Recipe Box",       # now in a Project's own window
+                                          "url": "https://claude.ai/project/chan_01ABCDEF"})
+    st.sessions.handle({"session_id": "q1", "hook_event_name": "UserPromptSubmit", "prompt": "ok"})
+    st.sessions.handle({"session_id": "q1", "hook_event_name": "Stop"})
+    st.sessions.scan(tmp / "claude" / "sessions")
+    assert st.sessions.public()[0]["state"] == "unread"               # the focus log still names it: not read
+    local.post("/admin/api/viewing", json={"window": "", "url": ""})   # Claude went to the background
+    st.sessions.scan(tmp / "claude" / "sessions")
+    assert st.sessions.public()[0]["state"] == "unread"
+    local.post("/admin/api/viewing", json={"window": "Claude", "url": "https://claude.ai/epitaxy/local_host1"})
+    assert st.sessions.public()[0]["state"] == "idle"                 # back on it in the main window
+
+
 def test_read_cloud_session_stays_read_after_restart(env):
     from desk_deck import claude
     st, _, local, _, tmp = env
