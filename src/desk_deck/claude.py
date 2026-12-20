@@ -113,6 +113,7 @@ class Sessions:
         looks off: often a Claude update changed a file Desk Deck reads) / off (not there, e.g. app not installed)."""
         def row(name, state, detail):
             return {"name": name, "state": state, "detail": detail}
+        self.scan()           # the phone may not have asked lately: look now, so this shows what is there
         out = []
         out.append(row("Claude Code sessions", "ok" if (claude_home() / "sessions").is_dir() else "off",
                        "Reads ~/.claude/sessions" if (claude_home() / "sessions").is_dir()
@@ -127,6 +128,9 @@ class Sessions:
             out.append(row("Project chats", "off", "No Claude app cache: app not installed or not signed in"))
         elif self._cloud.failed and not self._cloud.decoded:
             out.append(row("Project chats", "warn", "Can't read the Claude app's cache: a Claude update may have changed it"))
+        elif self._cloud_last:
+            n = len(self._cloud_last)
+            out.append(row("Project chats", "ok", f"Reads the Claude app's cache: {n} recent chat{'' if n == 1 else 's'}"))
         elif self._cloud.decoded:
             out.append(row("Project chats", "ok", "Reads the Claude app's cache"))
         else:
@@ -136,9 +140,12 @@ class Sessions:
             out.append(row("Seen in the Claude app", "off", "No Claude app log found"))
         elif self._focus.seen_line:
             out.append(row("Seen in the Claude app", "ok", "Reads the Claude app's log"))
+        elif self.page_reports:
+            out.append(row("Seen in the Claude app", "ok", "Desk Deck Helper reports which chat is on screen"))
         else:
-            out.append(row("Seen in the Claude app", "warn",
-                           "No focus lines in the Claude app's log yet: switch sessions in Claude, or a Claude update changed it"))
+            # Claude apps since mid-December 2026 no longer log which chat is on screen. Desk Deck Helper's report of
+            # the window in front covers it, so this is not a fault: the row below says when the Helper isn't reporting.
+            out.append(row("Seen in the Claude app", "off", "Comes from Desk Deck Helper once Claude is in front"))
         out.append(row("Project pages on screen", "ok" if self.page_reports else "warn",
                        "Desk Deck Helper reports which page Claude shows" if self.page_reports else
                        "No reports yet: Desk Deck Helper needs Accessibility, and Claude must be in front once"))

@@ -1019,8 +1019,13 @@ def test_health_reports_what_desk_deck_can_see(env):
     st.sessions._cloud_at = 0
     st.sessions.scan(root)
     h = {r["name"]: r["state"] for r in local.get("/admin/api/status").json()["health"]}
-    assert h["Project chats"] == "warn" and h["Seen in the Claude app"] == "warn"
+    assert h["Project chats"] == "warn"
+    assert h["Seen in the Claude app"] == "off"           # newer Claude apps don't log focus: not a fault
     assert h["Claude Code sessions"] == "ok"
+    st.sessions.viewing("Claude", "Claude", "https://claude.ai/code/local_x")
+    h = {r["name"]: r["state"] for r in local.get("/admin/api/status").json()["health"]}
+    assert h["Seen in the Claude app"] == "ok"            # Desk Deck Helper reports what is on screen
+    st.sessions.page_reports = 0
     _focus(tmp, "local_x")
     st.sessions.scan(root)
     h = {r["name"]: r["state"] for r in local.get("/admin/api/status").json()["health"]}
@@ -1345,3 +1350,13 @@ def test_uninstall_from_settings_runs_the_command_in_its_own_process(env, monkey
     assert phone.post("/admin/api/uninstall", json={"all": True}).status_code == 403     # only from this Mac
     assert started == [([sys.executable, "-m", "desk_deck", "uninstall"], True),
                        ([sys.executable, "-m", "desk_deck", "uninstall", "--all"], True)]
+
+
+def test_health_looks_at_project_chats_without_the_phone(env):
+    """Settings must show the Project chats that are there even when no phone has asked lately (the cache is only
+    read on a scan, and scans used to come from the phone alone)."""
+    st, _, local, _, tmp = env
+    _blob(tmp, "p1", {"conversationUuid": "project:chan_01HEALTH", "s": [_cloud("session_01Health000", "Write notes")]})
+    rows = {r["name"]: r["detail"] for r in local.get("/admin/api/status").json()["health"]}
+    assert rows["Project chats"] == "Reads the Claude app's cache: 1 recent chat"
+
