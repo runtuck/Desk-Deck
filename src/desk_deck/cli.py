@@ -13,6 +13,7 @@
   cert       make a local code signing certificate so helper rebuilds keep their Accessibility permission
 """
 import json
+import logging
 import os
 import plistlib
 import subprocess
@@ -21,7 +22,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from . import claude, mac
+from . import __version__, claude, mac
 from .config import Config, home
 
 LABEL = "com.deskdeck.agent"
@@ -38,7 +39,21 @@ def run() -> None:
             print("Claude Code hooks updated for this version.")
     except Exception:                        # never stop Desk Deck from starting over settings.json
         pass
+    print(f"[desk-deck] {time.strftime('%Y-%m-%d %H:%M')} started {__version__}", flush=True)
+    quiet_probes()
     uvicorn.run(create_app(), host="0.0.0.0", port=cfg.port, log_level="warning")
+
+
+class _NoProbes(logging.Filter):
+    """uvicorn warns "Invalid HTTP request received." for every connection that isn't plain HTTP: a browser trying
+    https:// on the phone port first, or a network scanner. Harmless, and it buried the real messages in the log."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.getMessage() != "Invalid HTTP request received."
+
+
+def quiet_probes() -> None:
+    logging.getLogger("uvicorn.error").addFilter(_NoProbes())
 
 
 def _launchctl(*args) -> subprocess.CompletedProcess:

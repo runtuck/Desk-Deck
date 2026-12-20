@@ -1360,3 +1360,14 @@ def test_health_looks_at_project_chats_without_the_phone(env):
     rows = {r["name"]: r["detail"] for r in local.get("/admin/api/status").json()["health"]}
     assert rows["Project chats"] == "Reads the Claude app's cache: 1 recent chat"
 
+
+
+def test_probe_warnings_are_kept_out_of_the_log(caplog):
+    import logging
+    from desk_deck import cli
+    cli.quiet_probes()
+    log = logging.getLogger("uvicorn.error")
+    with caplog.at_level(logging.WARNING, logger="uvicorn.error"):
+        log.warning("Invalid HTTP request received.")
+        log.warning("Something real went wrong")
+    assert [r.getMessage() for r in caplog.records] == ["Something real went wrong"]
