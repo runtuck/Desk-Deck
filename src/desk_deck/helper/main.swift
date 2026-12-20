@@ -260,6 +260,12 @@ extension NSFont {
     }
 }
 
+/// A paired phone that hasn't opened the page for 7 days or more: likely replaced or lost, worth removing.
+func isStale(_ t: Double?) -> Bool {
+    guard let t = t, t > 0 else { return false }
+    return Date().timeIntervalSince1970 - t >= 7 * 86400
+}
+
 func ago(_ t: Double?) -> String {
     guard let t = t, t > 0 else { return "never" }
     let s = Date().timeIntervalSince1970 - t
@@ -735,6 +741,11 @@ struct SettingsView: View {
                                     Text(d.name)
                                     Text("Added \(ago(d.created)), last seen \(ago(d.last_seen))")
                                         .font(.caption).foregroundStyle(.secondary)
+                                    if isStale(d.last_seen) {
+                                        Label("Not seen for a week or more. Remove it if it's no longer used.",
+                                              systemImage: "exclamationmark.triangle.fill")
+                                            .font(.caption).foregroundStyle(.orange)
+                                    }
                                 }
                                 Spacer()
                                 Button("Remove") { removing = d }
@@ -754,7 +765,7 @@ struct SettingsView: View {
                         ButtonEditor(m: m, problems: s.problems)
                     }
                     Section(title: "Claude") {
-                        Text(s.hooks ? "Tracking \(s.sessions) sessions." : "Claude Code hooks are off: run desk-deck install.")
+                        Text(s.hooks ? "Tracking \(s.sessions) session\(s.sessions == 1 ? "" : "s")." : "Claude Code hooks are off: run desk-deck install.")
                             .foregroundStyle(.secondary)
                         ForEach(s.health ?? [], id: \.self) { h in HealthRow(name: h.name, state: h.state, detail: h.detail) }
                         HStack {

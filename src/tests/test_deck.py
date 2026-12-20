@@ -1361,7 +1361,6 @@ def test_health_looks_at_project_chats_without_the_phone(env):
     assert rows["Project chats"] == "Reads the Claude app's cache: 1 recent chat"
 
 
-
 def test_probe_warnings_are_kept_out_of_the_log(caplog):
     import logging
     from desk_deck import cli
@@ -1371,3 +1370,15 @@ def test_probe_warnings_are_kept_out_of_the_log(caplog):
         log.warning("Invalid HTTP request received.")
         log.warning("Something real went wrong")
     assert [r.getMessage() for r in caplog.records] == ["Something real went wrong"]
+
+
+def test_last_seen_survives_a_restart(env):
+    import time
+    st, phone, _, _, _ = env
+    headers = paired(st, phone)
+    dev = st.devices.data["devices"][0]
+    dev["last_seen"] = time.time() - 9 * 86400
+    st.devices._save()
+    assert phone.get("/api/state", headers=headers).status_code == 200
+    again = config.Devices()
+    assert time.time() - again.public()[0]["last_seen"] < 60

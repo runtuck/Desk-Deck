@@ -176,6 +176,7 @@ class Devices:
     CODE_TTL = 600
     MAX_FAILS = 5          # wrong codes per client per CODE_TTL before it is locked out
     MAX_TOTAL_FAILS = 20   # wrong codes from anyone before the live code is thrown away
+    SEEN_SAVE = 3600       # how stale the saved "last seen" may get before a phone's visit writes it again
 
     def __init__(self):
         self.path = home() / "state.json"
@@ -188,6 +189,7 @@ class Devices:
         self.code: tuple[str, float] | None = None
         self.fails: dict[str, list[float]] = {}
         self.total_fails = 0
+        self._seen_saved: dict[str, float] = {}
 
     def _save(self) -> None:
         _write_json(self.path, self.data)
@@ -232,7 +234,11 @@ class Devices:
         h = _hash(token)
         for d in self.data["devices"]:
             if secrets.compare_digest(d["hash"], h):
-                d["last_seen"] = time.time()
+                now = d["last_seen"] = time.time()
+                if now - self._seen_saved.get(d["id"], 0) > self.SEEN_SAVE:   # kept across restarts, written hourly
+                    self._seen_saved[d["id"]] = now
+                    with self._lock:
+                        self._save()
                 return d
         return None
 
